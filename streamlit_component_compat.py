@@ -69,13 +69,17 @@ POST_V30_CHANGES: tuple[tuple[str, str], ...] = (
         "2026-10-25",
         "配置類型預設不選取任何配置頁，需由使用者手動選擇後才載入調度分析；取消全部選擇也不再自動帶回上一筆或第一筆。",
     ),
+    (
+        "2026-12-26",
+        "排序調度鎖定本站後，建議上車順序移到「現場變數／修改實際上下車數量」區、實際數量上方；推薦階段仍保留在場站卡片，並修正完成後排列 HTML 被顯示成程式碼文字。",
+    ),
 )
 
 _COMPLETED_GENERATIONS_AFTER_V30 = len(POST_V30_CHANGES) // VERSION_CHANGE_THRESHOLD
 VERSION_PENDING_CHANGE_COUNT = len(POST_V30_CHANGES) % VERSION_CHANGE_THRESHOLD
 SYSTEM_GENERATION = VERSION_BASE_GENERATION + _COMPLETED_GENERATIONS_AFTER_V30
 SYSTEM_VERSION = f"V{SYSTEM_GENERATION}"
-SYSTEM_BUILD_DATE = "2026-10-25"
+SYSTEM_BUILD_DATE = "2026-12-26"
 SYSTEM_VERSION_LABEL = f"{SYSTEM_VERSION}｜第{SYSTEM_GENERATION}代"
 NEXT_SYSTEM_VERSION = f"V{SYSTEM_GENERATION + 1}"
 

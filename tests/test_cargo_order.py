@@ -329,11 +329,13 @@ class CargoCardHTMLTests(unittest.TestCase):
             n for n in tree.body if isinstance(n, ast.FunctionDef)
             and n.name in {
                 '_dispatch_cargo_chips',
+                '_dispatch_cargo_panel_html',
                 '_dispatch_truck_before_counts',
+                'render_dispatch_cargo_panel',
                 'render_dispatch_plan_card',
             }
         ]
-        self.assertEqual(len(functions), 3)
+        self.assertEqual(len(functions), 5)
         self.html_fragments = []
         class FakeStreamlit:
             def __init__(self, rendered):
@@ -353,6 +355,8 @@ class CargoCardHTMLTests(unittest.TestCase):
         }
         exec(compile(ast.Module(body=functions, type_ignores=[]), 'app.py', 'exec'), env)
         self.chips = env['_dispatch_cargo_chips']
+        self.panel_html = env['_dispatch_cargo_panel_html']
+        self.render_panel = env['render_dispatch_cargo_panel']
         self.render = env['render_dispatch_plan_card']
 
     def plan(self):
@@ -370,8 +374,8 @@ class CargoCardHTMLTests(unittest.TestCase):
             'cargo_hint': '下一站',
         }
 
-    def test_loading_advice_inside_station_card(self):
-        self.render(self.plan(), title='已同意前往／目的地已鎖定')
+    def test_loading_advice_inside_recommendation_card(self):
+        self.render(self.plan(), title='推薦場站')
         card = self.html_fragments[-1]
         self.assertEqual(card.count('dispatch-plan-card"'), 1)
         self.assertIn('本站作業', card)
@@ -384,6 +388,34 @@ class CargoCardHTMLTests(unittest.TestCase):
         self.assertNotIn('<div class="dispatch-plan-grid">', card)
         for removed in ('路網距離', '行車時間', '預估總時間', '綜合效益'):
             self.assertNotIn(removed, card)
+
+    def test_locked_station_moves_loading_advice_to_actual_counts(self):
+        plan = self.plan()
+        self.render(
+            plan,
+            title='已同意前往／目的地已鎖定',
+            show_cargo_panel=False,
+        )
+        card = self.html_fragments[-1]
+        self.assertNotIn('dispatch-cargo-panel', card)
+
+        self.render_panel(plan)
+        panel = self.html_fragments[-1]
+        self.assertIn('建議上車順序', panel)
+        self.assertIn('一般車 2.0 ×4', panel)
+        self.assertIn('電車 2.0E ×2', panel)
+        self.assertIn('<details class="dispatch-cargo-details">', panel)
+        # A single-line HTML fragment cannot be turned into a Markdown
+        # indented code block by blank optional hint/preview lines.
+        self.assertNotIn('\n', panel)
+        self.assertFalse(panel.startswith(' '))
+
+        source = (ROOT / 'app.py').read_text(encoding='utf-8')
+        expander = source.index('with st.expander("現場變數／修改實際上下車數量"')
+        panel_call = source.index('render_dispatch_cargo_panel(active_trip)', expander)
+        actual_input = source.index('"實際下車 2.0"', panel_call)
+        self.assertLess(expander, panel_call)
+        self.assertLess(panel_call, actual_input)
 
     def test_non_order_mode_keeps_card_without_extra_panel(self):
         plan = self.plan()

@@ -11094,70 +11094,86 @@ def _dispatch_cargo_chips(order) -> str:
     return '<span class="dispatch-cargo-arrow" aria-hidden="true">→</span>'.join(chips)
 
 
-def render_dispatch_plan_card(plan: dict, *, title: str) -> None:
+def _dispatch_cargo_panel_html(plan: dict) -> str:
+    """建立建議上車順序 HTML；保持單行，避免 Markdown 把縮排標籤當程式碼。"""
+    if "cargo_after" not in plan:
+        return ""
+    pickup = plan.get("cargo_pickup")
+    after = plan.get("cargo_after")
+    pickup_chips = _dispatch_cargo_chips(pickup)
+    after_chips = _dispatch_cargo_chips(after)
+    hint = str(plan.get("cargo_hint") or "").strip()
+    temporarily_moved = safe_nonnegative_int(plan.get("cargo_max_temporary"))
+    handling_moves = safe_nonnegative_int(plan.get("cargo_handling_moves"))
+    unload_count = safe_nonnegative_int(plan.get("unload_bike")) + safe_nonnegative_int(plan.get("unload_ebike"))
+    unloading_line = (
+        '<div class="dispatch-cargo-caption">'
+        + (f'本站預估暫移 {temporarily_moved} 台，搬出／搬回共 {handling_moves} 次。'
+           if temporarily_moved else '本站預估可直接從車尾卸車。')
+        + '</div>'
+    ) if unload_count else ""
+    preview_stops = plan.get("cargo_next_stops") or []
+    if preview_stops:
+        next_stop_lines = "".join(
+            '<div class="dispatch-cargo-caption">'
+            + f'{index}. {html.escape(str(stop.get("station_name") or ""))}'
+            + f'｜預計卸 🍌{safe_nonnegative_int(stop.get("unload_bike"))}'
+            + f'／🍊{safe_nonnegative_int(stop.get("unload_ebike"))}'
+            + f'｜暫移 {safe_nonnegative_int(stop.get("temporary_bikes"))} 台'
+            + ("｜優先" if stop.get("priority") else "")
+            + '</div>'
+            for index, stop in enumerate(preview_stops, start=1)
+        )
+        preview_line = (
+            '<div class="dispatch-cargo-hint"><strong>預測後續最多 3 站（方案 C）</strong>'
+            + next_stop_lines
+            + '<div class="dispatch-cargo-caption">綜合缺車、優先任務、'
+              '地理接近程度及搬車成本；此為裝卸預測，非道路導航。'
+              '完成本站後會依即時道路與車上實際排列重新計算。</div></div>'
+        )
+    else:
+        preview_line = ""
+    hint_line = (
+        '<div class="dispatch-cargo-hint">預估先在 '
+        + html.escape(hint) +
+        ' 卸車；實際下一站仍依道路與優先場站重新計算。</div>'
+    ) if hint and not preview_stops else ""
+    return (
+        '<div class="dispatch-cargo-panel">'
+        '<div class="dispatch-cargo-heading">建議上車順序 <small>從車頭往車尾裝</small></div>'
+        f'<div class="dispatch-cargo-chips">{pickup_chips}</div>'
+        '<div class="dispatch-cargo-caption">車尾最多可暫移 3 台、取得第 4 台；現場實際下車數量可以自行修改。</div>'
+        f'{unloading_line}{preview_line}'
+        '<details class="dispatch-cargo-details">'
+        '<summary>查看完成後車上排列</summary>'
+        '<div class="dispatch-cargo-complete">'
+        f'<span>車頭</span><div class="dispatch-cargo-chips">{after_chips}</div>'
+        '<span>車尾（先卸）</span>'
+        '</div>'
+        f'{hint_line}'
+        '</details>'
+        '</div>'
+    )
+
+
+def render_dispatch_cargo_panel(plan: dict) -> None:
+    """在實際上下車數量區顯示建議上車順序，避免上下滑動對照。"""
+    cargo_panel_html = _dispatch_cargo_panel_html(plan)
+    if cargo_panel_html:
+        st.markdown(cargo_panel_html, unsafe_allow_html=True)
+
+
+def render_dispatch_plan_card(
+    plan: dict,
+    *,
+    title: str,
+    show_cargo_panel: bool = True,
+) -> None:
     """呈現單一推薦場站，並用作業前後對照快速確認貨車載量。"""
     station_name = str(plan.get("station_name") or "").strip()
     station_name_attr = html.escape(station_name, quote=True)
     st.markdown(work_order_badge(status_cache, station_name), unsafe_allow_html=True)
-    cargo_panel_html = ""
-    if "cargo_after" in plan:
-        pickup = plan.get("cargo_pickup")
-        after = plan.get("cargo_after")
-        pickup_chips = _dispatch_cargo_chips(pickup)
-        after_chips = _dispatch_cargo_chips(after)
-        hint = str(plan.get("cargo_hint") or "").strip()
-        temporarily_moved = safe_nonnegative_int(plan.get("cargo_max_temporary"))
-        handling_moves = safe_nonnegative_int(plan.get("cargo_handling_moves"))
-        unload_count = safe_nonnegative_int(plan.get("unload_bike")) + safe_nonnegative_int(plan.get("unload_ebike"))
-        unloading_line = (
-            '<div class="dispatch-cargo-caption">'
-            + (f'本站預估暫移 {temporarily_moved} 台，搬出／搬回共 {handling_moves} 次。'
-               if temporarily_moved else '本站預估可直接從車尾卸車。')
-            + '</div>'
-        ) if unload_count else ""
-        preview_stops = plan.get("cargo_next_stops") or []
-        if preview_stops:
-            next_stop_lines = "".join(
-                '<div class="dispatch-cargo-caption">'
-                + f'{index}. {html.escape(str(stop.get("station_name") or ""))}'
-                + f'｜預計卸 🍌{safe_nonnegative_int(stop.get("unload_bike"))}'
-                + f'／🍊{safe_nonnegative_int(stop.get("unload_ebike"))}'
-                + f'｜暫移 {safe_nonnegative_int(stop.get("temporary_bikes"))} 台'
-                + ("｜優先" if stop.get("priority") else "")
-                + '</div>'
-                for index, stop in enumerate(preview_stops, start=1)
-            )
-            preview_line = (
-                '<div class="dispatch-cargo-hint"><strong>預測後續最多 3 站（方案 C）</strong>'
-                + next_stop_lines
-                + '<div class="dispatch-cargo-caption">綜合缺車、優先任務、'
-                  '地理接近程度及搬車成本；此為裝卸預測，非道路導航。'
-                  '完成本站後會依即時道路與車上實際排列重新計算。</div></div>'
-            )
-        else:
-            preview_line = ""
-        hint_line = (
-            '<div class="dispatch-cargo-hint">預估先在 '
-            + html.escape(hint) +
-            ' 卸車；實際下一站仍依道路與優先場站重新計算。</div>'
-        ) if hint and not preview_stops else ""
-        cargo_panel_html = f"""
-          <div class="dispatch-cargo-panel">
-            <div class="dispatch-cargo-heading">建議上車順序 <small>從車頭往車尾裝</small></div>
-            <div class="dispatch-cargo-chips">{pickup_chips}</div>
-            <div class="dispatch-cargo-caption">車尾最多可暫移 3 台、取得第 4 台；現場實際下車數量可以自行修改。</div>
-            {unloading_line}
-            {preview_line}
-            <details class="dispatch-cargo-details">
-              <summary>查看完成後車上排列</summary>
-              <div class="dispatch-cargo-complete">
-                <span>車頭</span><div class="dispatch-cargo-chips">{after_chips}</div>
-                <span>車尾（先卸）</span>
-              </div>
-              {hint_line}
-            </details>
-          </div>
-        """
+    cargo_panel_html = _dispatch_cargo_panel_html(plan) if show_cargo_panel else ""
     before_bike, before_ebike = _dispatch_truck_before_counts(plan)
     after_bike = safe_nonnegative_int(plan.get("truck_after_bike"))
     after_ebike = safe_nonnegative_int(plan.get("truck_after_ebike"))
@@ -11375,7 +11391,7 @@ def render_smart_dispatch(
         .dispatch-plan-badge strong {font-size:1.02rem;}
         .dispatch-plan-action-label {margin-top:.68rem; font-size:.67rem; font-weight:800; opacity:.66;}
         .dispatch-plan-action {margin-top:.22rem; padding:.72rem .78rem; border-radius:12px; font-size:1.02rem; font-weight:900; background:rgba(22,119,255,.12);}
-        .dispatch-cargo-panel {margin-top:.42rem; padding:.56rem .64rem; border-radius:12px; border:1px solid rgba(148,163,184,.18); background:rgba(85,246,255,.055);}
+        .dispatch-cargo-panel {margin:.42rem 0 .6rem; padding:.56rem .64rem; border-radius:12px; border:1px solid rgba(148,163,184,.18); background:rgba(85,246,255,.055);}
         .dispatch-cargo-heading {font-size:.78rem; font-weight:850; margin-bottom:.38rem;}
         .dispatch-cargo-heading small {font-size:.63rem; font-weight:500; opacity:.68; margin-left:.3rem;}
         .dispatch-cargo-chips {display:flex; align-items:center; flex-wrap:wrap; gap:.26rem; min-width:0;}
@@ -11751,7 +11767,7 @@ def render_smart_dispatch(
 
     if isinstance(active_trip, dict):
         trip_id = str(active_trip.get("trip_id") or normalize_station_key(active_trip.get("station_name")))
-        render_dispatch_plan_card(active_trip, title="已同意前往／目的地已鎖定")
+        render_dispatch_plan_card(active_trip, title="已同意前往／目的地已鎖定", show_cargo_panel=False)
         active_station_name = str(active_trip.get("station_name") or "").strip()
         render_inline_low_battery_pillars(
             [(active_station_name, "plan", "")],
@@ -11826,6 +11842,7 @@ def render_smart_dispatch(
                 st.caption("只調整本次新上車的車輛。若實際上車數量有變，也請同步修改下方實際數量。")
             st.caption("現場下車數量可自行修正；暫移 3 台是推薦條件，不是完成本站的限制。若現場重排車輛，請於下一站前重新確認車上排列。")
         with st.expander("現場變數／修改實際上下車數量", expanded=True):
+            render_dispatch_cargo_panel(active_trip)
             with st.form(key=f"{dispatch_prefix}::complete_trip_form::{trip_id}", clear_on_submit=False):
                 action_col_1, action_col_2 = st.columns(2)
                 with action_col_1:
