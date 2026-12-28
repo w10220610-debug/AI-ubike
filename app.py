@@ -935,7 +935,7 @@ from dispatch_core import (
 )
 
 
-APP_VERSION = "V29.1"
+APP_VERSION = "V29.2"
 APP_VERSION_NAME = "測試版"
 APP_BUILD_DATE = "2026-08-31"
 DEFAULT_BATTERY_THRESHOLD = 89
@@ -4702,6 +4702,10 @@ st.set_page_config(
 
 _UPDATE_CONTENT_MD = f"""
 #### {APP_VERSION} 更新內容
+
+**2026/12/28｜Muse 模式自動運行修正**
+- 網址帶 ?mode=muse 開頁直接進 Muse 模式；即時車數沿用頁面每分鐘自動同步，Muse 區直接讀最新資料，不必輸入查詢。
+- 規劃範圍只含任務站（重要場站＋有綁車輸入的站），不再把全市多／缺站全部排入；任務輸入欄改固定鍵，同工作階段不重填。
 
 **2026/12/28｜新增 Muse 專屬模式**
 - 工作模式新增「Muse」：給 AI 讀的結構化界面，固定欄位 JSON 輸出即時車輛、配置標準與多／缺。
@@ -13500,11 +13504,15 @@ with st.container(border=True):
         list(SHIFT_COLUMNS.keys()),
         key=f"shift::{active_base['token']}",
     )
+    _page_mode_key = f"page_mode::{active_base['token']}::{selected_configuration_type}::{selected_shift}"
+    # Muse 專屬入口：網址帶 ?mode=muse 開頁直接進 Muse 模式，不必逐步點選。
+    if st.query_params.get("mode") == "muse" and _page_mode_key not in st.session_state:
+        st.session_state[_page_mode_key] = "Muse"
     page_mode = st.radio(
         "工作模式",
         ["一般分析", "智慧調度", "Muse"],
         horizontal=True,
-        key=(f"page_mode::{active_base['token']}::{selected_configuration_type}::{selected_shift}"),
+        key=_page_mode_key,
     )
 
 configuration_options = build_configuration_options_for_sheet(

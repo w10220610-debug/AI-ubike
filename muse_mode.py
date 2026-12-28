@@ -109,12 +109,19 @@ def _unload_from_tail(order: list[int], need: dict[int, int]) -> tuple[list[int]
     return order, max_temp_move
 
 
-def plan_trips(records, truck_order=None, capacity: int = TRUCK_CAPACITY) -> dict:
-    """依一車上限分趟（大載量站先裝箱），模擬每站上下車與車上排列。"""
+def plan_trips(records, truck_order=None, capacity: int = TRUCK_CAPACITY,
+               scope_names=None) -> dict:
+    """依一車上限分趟（大載量站先裝箱），模擬每站上下車與車上排列。
+
+    規劃範圍只含任務站：重要場站、有綁車輸入的站、scope_names 指定站。
+    不把全市多／缺站全部排進來（2026-12-28 實測修正）。
+    """
     truck_order = list(truck_order or [])
+    scope = set(scope_names or [])
     selected = [
         r for r in records
-        if r["important"] or (r["diff_20"] or 0) != 0 or (r["diff_20e"] or 0) != 0
+        if r["important"] or r["tied_20"] > 0 or r["tied_20e"] > 0
+        or r["station"] in scope
     ]
     work = []
     for r in selected:
@@ -204,17 +211,17 @@ def render_muse_mode(base_df, *, configuration_type: str, shift: str,
     st.markdown("### MUSE_MODE")
     tied_text = st.text_area(
         "MUSE_TIED_INPUT 每行：站名 綁車2.0 綁車2.0E",
-        key=f"muse_tied::{token}", height=110,
+        key="muse_tied_input", height=110,
     )
     important_text = st.text_area(
         "MUSE_IMPORTANT_INPUT 重要場站（每行一站）",
-        key=f"muse_important::{token}", height=70,
+        key="muse_important_input", height=70,
     )
     truck_text = st.text_input(
         "MUSE_TRUCK_ORDER 車頭往車尾，1=一般車 2=電動車（例：1 1 2 2）",
-        key=f"muse_truck::{token}",
+        key="muse_truck_order",
     )
-    keyword = st.text_input("MUSE_FILTER 站名關鍵字（空白=全部）", key=f"muse_filter::{token}")
+    keyword = st.text_input("MUSE_FILTER 站名關鍵字（空白=全部）", key="muse_filter")
 
     tied, tied_errors = parse_tied_input(tied_text)
     important = parse_station_list(important_text)
@@ -223,8 +230,13 @@ def render_muse_mode(base_df, *, configuration_type: str, shift: str,
     known = {r["station"] for r in records}
     unknown_tied = [name for name in tied if name not in known]
     unknown_important = [name for name in important if name not in known]
-    shown = [r for r in records if not keyword.strip() or keyword.strip() in r["station"]]
-    plan = plan_trips(records, truck_order=truck_order)
+    # 即時資料由頁面上方同步元件每分鐘自動更新，Muse 區直接讀最新 base_df，
+    # 不需要為了查詢再輸入任何東西；輸入欄只放任務資料（綁車／重要站／排序）。
+    task_names = [name for name in dict.fromkeys([*important, *tied]) if name in known]
+    shown = [r for r in records if r["station"] in task_names]
+    if keyword.strip():
+        shown = [r for r in records if keyword.strip() in r["station"]]
+    plan = plan_trips(records, truck_order=truck_order, scope_names=task_names)
 
     meta = {
         "mode": "muse",
@@ -249,11 +261,11 @@ def render_muse_mode(base_df, *, configuration_type: str, shift: str,
     st.markdown("#### MUSE_BIKE_TRACKING")
     bike_text = st.text_area(
         "MUSE_BIKE_NUMBERS 車號（每行一台；截圖只取工作類別與車號）",
-        key=f"muse_bikes::{token}", height=70,
+        key="muse_bike_numbers", height=70,
     )
     bike_numbers = parse_bike_numbers(bike_text)
     auto = st.checkbox("MUSE_BIKE_AUTO_REQUERY 每分鐘自動重查位置", value=True,
-                       key=f"muse_bike_auto::{token}")
+                       key="muse_bike_auto")
     prefix = f"muse_bike::{token}"
     now = time.time()
     last_query = float(st.session_state.get(prefix + "::last_query_at", 0) or 0)
