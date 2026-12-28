@@ -1,0 +1,298 @@
+"""Muse 模式：卡寶專屬的結構化調度工作台。
+
+界面是給 AI 讀的，不是給人看的：固定欄位、JSON 輸出、最少輸入步驟。
+計算規則（2026-12-28 定版）：
+- 有效車數＝在站＋綁車，2.0／2.0E 分開算、不互抵；綁車預設全部解開調度。
+- 一車最多 16 台；重要場站優先排入；擋車、故障第一版不處理。
+- 車上排序由車頭往車尾唸：1＝一般車 2.0，2＝電動車 2.0E，最後一個是車尾。
+- 車號追蹤靠車號查目前場站，截圖場站只是舊位置，永不當目前位置。
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+
+TRUCK_CAPACITY = 16
+DEPOT_NAME = "臺東維調場（大忠路30號）"
+
+
+# ---------------------------------------------------------------- 純邏輯
+def parse_tied_input(text: str) -> tuple[dict[str, tuple[int, int]], list[str]]:
+    """每行「站名 綁車2.0 綁車2.0E」，空白／逗號／Tab 分隔。"""
+    tied: dict[str, tuple[int, int]] = {}
+    errors: list[str] = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        parts = [p for p in re.split(r"[\s,，\t]+", line) if p]
+        if len(parts) < 3 or not parts[-1].lstrip("-").isdigit() or not parts[-2].lstrip("-").isdigit():
+            errors.append(line)
+            continue
+        name = " ".join(parts[:-2])
+        tied[name] = (max(0, int(parts[-2])), max(0, int(parts[-1])))
+    return tied, errors
+
+
+def parse_station_list(text: str) -> list[str]:
+    names: list[str] = []
+    for raw in re.split(r"[\n,，、]+", str(text or "")):
+        name = raw.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def parse_truck_order(text: str) -> list[int]:
+    """車頭往車尾：1＝一般車、2＝電動車；接受「1 1 2 2」或「1122」。"""
+    return [int(ch) for ch in str(text or "") if ch in "12"]
+
+
+def parse_bike_numbers(text: str) -> list[str]:
+    seen: list[str] = []
+    for token in re.findall(r"[0-9]{6,10}", str(text or "")):
+        if token not in seen:
+            seen.append(token)
+    return seen
+
+
+def _int_or_none(value) -> int | None:
+    try:
+        if value is None or (isinstance(value, float) and value != value):
+            return None
+        return max(0, int(float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def build_station_records(rows, tied=None, important=None) -> list[dict]:
+    """rows: 含 場站名稱/行政區/路線區域/2.0 現況/2.0 標準/2.0E 現況/2.0E 標準/空位數 的 dict 清單。"""
+    tied = tied or {}
+    important_set = set(important or [])
+    records = []
+    for row in rows:
+        name = str(row.get("場站名稱") or "").strip()
+        if not name:
+            continue
+        cur20, std20 = _int_or_none(row.get("2.0 現況")), _int_or_none(row.get("2.0 標準")) or 0
+        cur20e, std20e = _int_or_none(row.get("2.0E 現況")), _int_or_none(row.get("2.0E 標準")) or 0
+        tied20, tied20e = tied.get(name, (0, 0))
+        eff20 = None if cur20 is None else cur20 + tied20
+        eff20e = None if cur20e is None else cur20e + tied20e
+        records.append({
+            "station": name,
+            "district": str(row.get("行政區") or ""),
+            "zone": str(row.get("路線區域") or ""),
+            "std_20": std20, "cur_20": cur20, "tied_20": tied20,
+            "eff_20": eff20, "diff_20": None if eff20 is None else eff20 - std20,
+            "std_20e": std20e, "cur_20e": cur20e, "tied_20e": tied20e,
+            "eff_20e": eff20e, "diff_20e": None if eff20e is None else eff20e - std20e,
+            "empty_docks": _int_or_none(row.get("空位數")),
+            "important": name in important_set,
+        })
+    return records
+
+
+def _unload_from_tail(order: list[int], need: dict[int, int]) -> tuple[list[int], int]:
+    """從車尾卸指定車種；回傳 (卸後排列, 最多需暫移台數)。手動調整永遠允許。"""
+    order = list(order)
+    max_temp_move = 0
+    for bike_type in (1, 2):
+        for _ in range(need.get(bike_type, 0)):
+            if bike_type not in order:
+                break
+            idx = len(order) - 1 - order[::-1].index(bike_type)
+            max_temp_move = max(max_temp_move, len(order) - 1 - idx)
+            order.pop(idx)
+    return order, max_temp_move
+
+
+def plan_trips(records, truck_order=None, capacity: int = TRUCK_CAPACITY) -> dict:
+    """依一車上限分趟（大載量站先裝箱），模擬每站上下車與車上排列。"""
+    truck_order = list(truck_order or [])
+    selected = [
+        r for r in records
+        if r["important"] or (r["diff_20"] or 0) != 0 or (r["diff_20e"] or 0) != 0
+    ]
+    work = []
+    for r in selected:
+        load20, load20e = max(0, r["diff_20"] or 0), max(0, r["diff_20e"] or 0)
+        unload20, unload20e = max(0, -(r["diff_20"] or 0)), max(0, -(r["diff_20e"] or 0))
+        work.append({**r, "load_20": load20, "load_20e": load20e,
+                     "unload_20": unload20, "unload_20e": unload20e,
+                     "net": load20 + load20e - unload20 - unload20e})
+    # 重要站先排，其餘大載量先裝箱，減少趟數；趟內站序由卡寶依地理再調整。
+    work.sort(key=lambda r: (not r["important"], -max(r["net"], 0)))
+    bins: list[list[dict]] = []
+    bin_net: list[int] = []
+    initial_count = len(truck_order)
+    for r in work:
+        placed = False
+        for i in range(len(bins)):
+            start = initial_count if i == 0 else 0
+            if start + bin_net[i] + max(r["net"], 0) <= capacity:
+                bins[i].append(r)
+                bin_net[i] += r["net"]
+                placed = True
+                break
+        if not placed:
+            bins.append([r])
+            bin_net.append(r["net"])
+
+    trips = []
+    for trip_index, stations in enumerate(bins):
+        order = list(truck_order) if trip_index == 0 else []
+        # 本趟缺車站需要的車若車上沒有，出發前從維調場帶（放車頭側，先裝）。
+        bring = {1: 0, 2: 0}
+        simulated = list(order)
+        for r in stations:
+            for bike_type, need in ((1, r["unload_20"]), (2, r["unload_20e"])):
+                have = simulated.count(bike_type)
+                if have < need:
+                    bring[bike_type] += need - have
+                    simulated = [bike_type] * (need - have) + simulated
+            simulated, _ = _unload_from_tail(simulated, {1: r["unload_20"], 2: r["unload_20e"]})
+            simulated += [1] * r["load_20"] + [2] * r["load_20e"]
+        order = [1] * bring[1] + [2] * bring[2] + order
+        steps = []
+        for pos, r in enumerate(stations):
+            order, temp_move = _unload_from_tail(order, {1: r["unload_20"], 2: r["unload_20e"]})
+            # 上車順序：下一站要下的車種最後裝（在車尾）。
+            next_unload = stations[pos + 1] if pos + 1 < len(stations) else None
+            load_types = [1] * r["load_20"] + [2] * r["load_20e"]
+            if next_unload and next_unload["unload_20e"] > next_unload["unload_20"]:
+                load_types.sort()          # 2 在後（車尾）
+            elif next_unload and next_unload["unload_20"] > 0:
+                load_types.sort(reverse=True)  # 1 在後（車尾）
+            order = order + load_types
+            steps.append({
+                "station": r["station"], "important": r["important"],
+                "load_20": r["load_20"], "load_20e": r["load_20e"],
+                "unload_20": r["unload_20"], "unload_20e": r["unload_20e"],
+                "load_order_tail_last": load_types,
+                "temp_move_max": temp_move,
+                "truck_order_after": list(order),
+                "truck_count_after": len(order),
+            })
+        trips.append({
+            "trip": trip_index + 1,
+            "bring_from_depot": {"20": bring[1], "20e": bring[2]},
+            "steps": steps,
+            "return_to": DEPOT_NAME,
+            "final_truck_count": len(order),
+        })
+    return {
+        "capacity": capacity,
+        "initial_truck_order": truck_order,
+        "selected_stations": len(work),
+        "total_load_20": sum(r["load_20"] for r in work),
+        "total_load_20e": sum(r["load_20e"] for r in work),
+        "total_unload_20": sum(r["unload_20"] for r in work),
+        "total_unload_20e": sum(r["unload_20e"] for r in work),
+        "trips": trips,
+    }
+
+
+# ---------------------------------------------------------------- 頁面
+def render_muse_mode(base_df, *, configuration_type: str, shift: str,
+                     live_meta=None, token: str = "", route_station_map=None) -> None:
+    import streamlit as st
+    import streamlit.components.v1 as components
+
+    st.markdown("### MUSE_MODE")
+    tied_text = st.text_area(
+        "MUSE_TIED_INPUT 每行：站名 綁車2.0 綁車2.0E",
+        key=f"muse_tied::{token}", height=110,
+    )
+    important_text = st.text_area(
+        "MUSE_IMPORTANT_INPUT 重要場站（每行一站）",
+        key=f"muse_important::{token}", height=70,
+    )
+    truck_text = st.text_input(
+        "MUSE_TRUCK_ORDER 車頭往車尾，1=一般車 2=電動車（例：1 1 2 2）",
+        key=f"muse_truck::{token}",
+    )
+    keyword = st.text_input("MUSE_FILTER 站名關鍵字（空白=全部）", key=f"muse_filter::{token}")
+
+    tied, tied_errors = parse_tied_input(tied_text)
+    important = parse_station_list(important_text)
+    truck_order = parse_truck_order(truck_text)
+    records = build_station_records(base_df.to_dict("records"), tied=tied, important=important)
+    known = {r["station"] for r in records}
+    unknown_tied = [name for name in tied if name not in known]
+    unknown_important = [name for name in important if name not in known]
+    shown = [r for r in records if not keyword.strip() or keyword.strip() in r["station"]]
+    plan = plan_trips(records, truck_order=truck_order)
+
+    meta = {
+        "mode": "muse",
+        "configuration": configuration_type,
+        "shift": shift,
+        "station_count": len(records),
+        "live_fetched_at": (live_meta or {}).get("fetched_at", "") if isinstance(live_meta, dict) else "",
+        "live_source_time": (live_meta or {}).get("latest_source_time", "") if isinstance(live_meta, dict) else "",
+        "tied_input_errors": tied_errors,
+        "unknown_tied_stations": unknown_tied,
+        "unknown_important_stations": unknown_important,
+        "rules": "eff=cur+tied; diff=eff-std; load=max(diff,0); unload=max(-diff,0); capacity=16",
+    }
+    st.markdown("#### MUSE_META_JSON")
+    st.code(json.dumps(meta, ensure_ascii=False), language="json")
+    st.markdown("#### MUSE_STATIONS_JSON")
+    st.code(json.dumps(shown, ensure_ascii=False), language="json")
+    st.markdown("#### MUSE_PLAN_JSON")
+    st.code(json.dumps(plan, ensure_ascii=False), language="json")
+
+    # ---- 車號追蹤：靠車號查目前場站（重用派工的瀏覽器查詢元件）----
+    st.markdown("#### MUSE_BIKE_TRACKING")
+    bike_text = st.text_area(
+        "MUSE_BIKE_NUMBERS 車號（每行一台；截圖只取工作類別與車號）",
+        key=f"muse_bikes::{token}", height=70,
+    )
+    bike_numbers = parse_bike_numbers(bike_text)
+    auto = st.checkbox("MUSE_BIKE_AUTO_REQUERY 每分鐘自動重查位置", value=True,
+                       key=f"muse_bike_auto::{token}")
+    prefix = f"muse_bike::{token}"
+    now = time.time()
+    last_query = float(st.session_state.get(prefix + "::last_query_at", 0) or 0)
+    if bike_numbers and (
+        st.button("MUSE_BIKE_QUERY 查車號目前場站", key=prefix + "::query")
+        or (auto and now - last_query >= 60 and st.session_state.get(prefix + "::numbers") == bike_numbers)
+        or st.session_state.get(prefix + "::numbers") != bike_numbers
+    ):
+        st.session_state[prefix + "::numbers"] = bike_numbers
+        st.session_state[prefix + "::request"] = str(time.time_ns())
+        st.session_state[prefix + "::last_query_at"] = now
+    if bike_numbers:
+        from work_orders import lookup_station_args
+        component = components.declare_component(
+            "work_order_import",
+            path=str(Path(__file__).with_name("work_order_component")),
+        )
+        event = component(
+            token=token, snapshot=[], reset_epoch=0,
+            prefill_bike_numbers=bike_numbers,
+            lookup_request=st.session_state.get(prefix + "::request", ""),
+            **lookup_station_args(route_station_map or {}),
+            key=prefix + "::component", default=None,
+        )
+        if isinstance(event, dict) and event.get("type") == "lookup":
+            if event.get("request_id", "") == st.session_state.get(prefix + "::request", ""):
+                st.session_state[prefix + "::matches"] = event.get("matches") or []
+                st.session_state[prefix + "::searched"] = event.get("searched_ids") or []
+        matches = st.session_state.get(prefix + "::matches") or []
+        by_bike = {}
+        for row in matches:
+            if isinstance(row, dict) and str(row.get("bike_no") or ""):
+                by_bike[str(row["bike_no"])] = row
+        tracking = [{
+            "bike_no": bike,
+            "status": "found" if bike in by_bike else "not_found_or_searching",
+            "current_station": str(by_bike.get(bike, {}).get("station_name") or ""),
+            "pillar_no": str(by_bike.get(bike, {}).get("pillar_no") or ""),
+            "queried_at": str(by_bike.get(bike, {}).get("queried_at") or ""),
+            "note": "current_station 以車號即時查詢為準，不使用截圖場站",
+        } for bike in bike_numbers]
+        st.code(json.dumps(tracking, ensure_ascii=False), language="json")

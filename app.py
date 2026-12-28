@@ -935,7 +935,7 @@ from dispatch_core import (
 )
 
 
-APP_VERSION = "V29.0"
+APP_VERSION = "V29.1"
 APP_VERSION_NAME = "測試版"
 APP_BUILD_DATE = "2026-08-31"
 DEFAULT_BATTERY_THRESHOLD = 89
@@ -3678,7 +3678,7 @@ def render_context_strip(
     """顯示目前工作情境，讓使用者不用回頭確認選項。"""
     live_meta = live_meta if isinstance(live_meta, dict) else {}
     fetched_at = html.escape(str(live_meta.get("fetched_at") or "尚未同步"))
-    mode_label = "智慧調度" if page_mode == "智慧調度" else "一般分析"
+    mode_label = page_mode if page_mode in ("智慧調度", "Muse") else "一般分析"
     st.markdown(
         f"""
         <div class="dispatch-context-strip">
@@ -4702,6 +4702,11 @@ st.set_page_config(
 
 _UPDATE_CONTENT_MD = f"""
 #### {APP_VERSION} 更新內容
+
+**2026/12/28｜新增 Muse 專屬模式**
+- 工作模式新增「Muse」：給 AI 讀的結構化界面，固定欄位 JSON 輸出即時車輛、配置標準與多／缺。
+- 綁車以一段文字一次輸入（站名 綁車2.0 綁車2.0E），有效車數＝在站＋綁車即時重算；重要場站、車上排序（車頭往車尾，1=一般車、2=電動車）一併輸入，自動依一車 16 台分趟規劃上下車與上車順序。
+- 車號追蹤：輸入車號靠車號查目前場站並自動重查，截圖場站不作目前位置。擋車、故障第一版不處理；一般分析與智慧調度功能不變。
 
 **2026/11/25｜一般分析搜尋顯示配置正常場站**
 - 輸入關鍵字後可搜尋目前分析範圍內配置正常的場站，標示「無需配置」；空白搜尋及一般調度列表維持原本顯示方式。
@@ -13497,7 +13502,7 @@ with st.container(border=True):
     )
     page_mode = st.radio(
         "工作模式",
-        ["一般分析", "智慧調度"],
+        ["一般分析", "智慧調度", "Muse"],
         horizontal=True,
         key=(f"page_mode::{active_base['token']}::{selected_configuration_type}::{selected_shift}"),
     )
@@ -13747,6 +13752,19 @@ with st.expander("即時資料狀態與配對明細", expanded=False):
             except Exception as exc:
                 st.error(f"YouBike 官網同步發生未預期錯誤：{exc}")
 
+
+if page_mode == "Muse":
+    from muse_mode import render_muse_mode
+
+    render_muse_mode(
+        base_df,
+        configuration_type=selected_configuration_type,
+        shift=selected_shift,
+        live_meta=previous_live_meta,
+        token=active_base["token"],
+        route_station_map=battery_route_map,
+    )
+    st.stop()
 
 station_alerts = build_station_alert_records(base_df)
 notify_station_alert_changes(
