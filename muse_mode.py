@@ -4,7 +4,7 @@
 計算規則（2026-12-28 定版）：
 - 有效車數＝在站＋綁車，2.0／2.0E 分開算、不互抵；綁車預設全部解開調度。
 - 一車最多 16 台；重要場站優先排入；擋車、故障第一版不處理。
-- 車上排序由車頭往車尾唸：1＝一般車 2.0，2＝電動車 2.0E，最後一個是車尾。
+- 車上排序由車頭往車尾唸：0＝一般車 2.0，1＝電動車 2.0E，最後一個是車尾。
 - 車號追蹤靠車號查目前場站，截圖場站只是舊位置，永不當目前位置。
 """
 from __future__ import annotations
@@ -46,8 +46,8 @@ def parse_station_list(text: str) -> list[str]:
 
 
 def parse_truck_order(text: str) -> list[int]:
-    """車頭往車尾：1＝一般車、2＝電動車；接受「1 1 2 2」或「1122」。"""
-    return [int(ch) for ch in str(text or "") if ch in "12"]
+    """車頭往車尾：0＝一般車、1＝電動車；接受「0 0 1 1」或「0011」。"""
+    return [int(ch) for ch in str(text or "") if ch in "01"]
 
 
 def parse_bike_numbers(text: str) -> list[str]:
@@ -99,7 +99,7 @@ def _unload_from_tail(order: list[int], need: dict[int, int]) -> tuple[list[int]
     """從車尾卸指定車種；回傳 (卸後排列, 最多需暫移台數)。手動調整永遠允許。"""
     order = list(order)
     max_temp_move = 0
-    for bike_type in (1, 2):
+    for bike_type in (0, 1):
         for _ in range(need.get(bike_type, 0)):
             if bike_type not in order:
                 break
@@ -152,27 +152,27 @@ def plan_trips(records, truck_order=None, capacity: int = TRUCK_CAPACITY,
     for trip_index, stations in enumerate(bins):
         order = list(truck_order) if trip_index == 0 else []
         # 本趟缺車站需要的車若車上沒有，出發前從維調場帶（放車頭側，先裝）。
-        bring = {1: 0, 2: 0}
+        bring = {0: 0, 1: 0}
         simulated = list(order)
         for r in stations:
-            for bike_type, need in ((1, r["unload_20"]), (2, r["unload_20e"])):
+            for bike_type, need in ((0, r["unload_20"]), (1, r["unload_20e"])):
                 have = simulated.count(bike_type)
                 if have < need:
                     bring[bike_type] += need - have
                     simulated = [bike_type] * (need - have) + simulated
-            simulated, _ = _unload_from_tail(simulated, {1: r["unload_20"], 2: r["unload_20e"]})
-            simulated += [1] * r["load_20"] + [2] * r["load_20e"]
-        order = [1] * bring[1] + [2] * bring[2] + order
+            simulated, _ = _unload_from_tail(simulated, {0: r["unload_20"], 1: r["unload_20e"]})
+            simulated += [0] * r["load_20"] + [1] * r["load_20e"]
+        order = [0] * bring[0] + [1] * bring[1] + order
         steps = []
         for pos, r in enumerate(stations):
-            order, temp_move = _unload_from_tail(order, {1: r["unload_20"], 2: r["unload_20e"]})
+            order, temp_move = _unload_from_tail(order, {0: r["unload_20"], 1: r["unload_20e"]})
             # 上車順序：下一站要下的車種最後裝（在車尾）。
             next_unload = stations[pos + 1] if pos + 1 < len(stations) else None
-            load_types = [1] * r["load_20"] + [2] * r["load_20e"]
+            load_types = [0] * r["load_20"] + [1] * r["load_20e"]
             if next_unload and next_unload["unload_20e"] > next_unload["unload_20"]:
-                load_types.sort()          # 2 在後（車尾）
+                load_types.sort()          # 1（電動車）在後（車尾）
             elif next_unload and next_unload["unload_20"] > 0:
-                load_types.sort(reverse=True)  # 1 在後（車尾）
+                load_types.sort(reverse=True)  # 0（一般車）在後（車尾）
             order = order + load_types
             steps.append({
                 "station": r["station"], "important": r["important"],
@@ -185,7 +185,7 @@ def plan_trips(records, truck_order=None, capacity: int = TRUCK_CAPACITY,
             })
         trips.append({
             "trip": trip_index + 1,
-            "bring_from_depot": {"20": bring[1], "20e": bring[2]},
+            "bring_from_depot": {"20": bring[0], "20e": bring[1]},
             "steps": steps,
             "return_to": DEPOT_NAME,
             "final_truck_count": len(order),
@@ -218,14 +218,14 @@ def render_muse_mode(base_df, *, configuration_type: str, shift: str,
         "   綁車是公司系統資料、只能由主人轉述，填入 MUSE_TIED_INPUT（站名 綁車2.0 綁車2.0E）。\n"
         "3. 計算：有效車數=在站+綁車，2.0/2.0E 分開不互抵；多出標準上車、缺標準下車補。\n"
         "   綁車全部解開，補滿標準後剩下的才上車。一車最多16台，規劃只含任務站。\n"
-        "4. 車上排序由車頭往車尾唸：1=一般車2.0，2=電動車2.0E，最後一個是車尾、最先下車。\n"
+        "4. 車上排序由車頭往車尾唸：0=一般車2.0，1=電動車2.0E，最後一個是車尾、最先下車。\n"
         "   上車順序要讓下一站先下的車種在車尾；必要時暫移最多3台取第4台，手動調整永遠允許。\n"
         "5. 車號追蹤：靠車號查目前場站，截圖上的場站是舊位置、絕不當目前位置；位置變了主動通知主人。\n"
         "6. 每天從零開始：先確認班別與配置，再等主人交代當天任務，不帶前一天的狀態。\n"
         "7. 回報主人用最簡短格式，一目瞭然：\n"
-        "   🚚 車上總數｜1/2台數（車尾排列）\n"
+        "   🚚 車上總數｜0/1台數（車尾排列）\n"
         "   ➡️ 場站 目前/標準\n"
-        "   ⬇️⬆️ 下車/上車順序（例：2x4 → 1x5）\n"
+        "   ⬇️⬆️ 下車/上車順序（例：1x4 → 0x5）\n"
         "   ✅ 結果：站上數量｜車上剩\n"
         "   ➡️ 下一站與動作\n"
         "8. 擋車、故障第一版不處理。數字有變動或不確定時明說，不捏造。",
@@ -240,7 +240,7 @@ def render_muse_mode(base_df, *, configuration_type: str, shift: str,
         key="muse_important_input", height=70,
     )
     truck_text = st.text_input(
-        "MUSE_TRUCK_ORDER 車頭往車尾，1=一般車 2=電動車（例：1 1 2 2）",
+        "MUSE_TRUCK_ORDER 車頭往車尾，0=一般車 1=電動車（例：0 0 1 1）",
         key="muse_truck_order",
     )
     keyword = st.text_input("MUSE_FILTER 站名關鍵字（空白=全部）", key="muse_filter")

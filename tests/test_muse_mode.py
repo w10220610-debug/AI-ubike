@@ -39,8 +39,8 @@ TIED_TEXT = """臺東表演藝術創生基地 5 0
 def test_parse_inputs():
     tied, errors = parse_tied_input(TIED_TEXT + "\n壞行")
     assert tied["秀泰影城"] == (3, 3) and errors == ["壞行"]
-    assert parse_truck_order("1 1 2 2") == [1, 1, 2, 2]
-    assert parse_truck_order("1122") == [1, 1, 2, 2]
+    assert parse_truck_order("0 0 1 1") == [0, 0, 1, 1]
+    assert parse_truck_order("0011") == [0, 0, 1, 1]
     assert parse_bike_numbers("1234567\n1234567, 7654321") == ["1234567", "7654321"]
 
 
@@ -72,7 +72,7 @@ def test_plan_trips_capacity_and_totals():
 def test_truck_order_unload_from_tail():
     rows = [_row("缺電站", 5, 5, 0, 2), _row("多車站", 8, 5, 5, 5)]
     records = build_station_records(rows, important=["缺電站"])
-    plan = plan_trips(records, truck_order=[1, 1, 2, 2])
+    plan = plan_trips(records, truck_order=[0, 0, 1, 1])
     steps = [s for t in plan["trips"] for s in t["steps"]]
     unload_step = next(s for s in steps if s["station"] == "缺電站")
     assert unload_step["unload_20e"] == 2
