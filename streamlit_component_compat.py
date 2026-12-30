@@ -113,6 +113,15 @@ SYSTEM_BUILD_DATE = "2026-12-30"
 SYSTEM_VERSION_LABEL = f"{SYSTEM_VERSION}｜第{SYSTEM_GENERATION}代"
 NEXT_SYSTEM_VERSION = f"V{SYSTEM_GENERATION + 1}"
 
+# Display paths must not trust the import-time constants above: Streamlit
+# keeps this module cached across redeploys, so they can be stale (the
+# caption showed 調整 2/5 while the file already had 14 entries = 4/5).
+# _DYNAMIC_VERSION re-reads POST_V30_CHANGES from this file on disk
+# (mtime-cached) every time a version-bearing UI element renders.
+from version_display import DynamicVersion as _DynamicVersion
+
+_DYNAMIC_VERSION = _DynamicVersion(__file__, POST_V30_CHANGES)
+
 
 def _build_post_v30_changelog() -> str:
     """Build released five-change generations plus the current pending queue."""
@@ -433,8 +442,8 @@ def _set_caller_version_globals() -> None:
         if caller is None:
             return
         namespace = caller.f_globals
-        namespace["APP_VERSION"] = SYSTEM_VERSION
-        namespace["APP_VERSION_NAME"] = SYSTEM_VERSION
+        namespace["APP_VERSION"] = _DYNAMIC_VERSION.system_version()
+        namespace["APP_VERSION_NAME"] = _DYNAMIC_VERSION.system_version()
         namespace["APP_BUILD_DATE"] = SYSTEM_BUILD_DATE
     finally:
         del frame
@@ -444,27 +453,22 @@ def _versioned_set_page_config(*args, **kwargs):
     _set_caller_version_globals()
     page_title = kwargs.get("page_title")
     if isinstance(page_title, str) and "YouBike 智慧調度" in page_title:
-        kwargs["page_title"] = f"臺東 YouBike 智慧調度｜{SYSTEM_VERSION}"
+        kwargs["page_title"] = (
+            f"臺東 YouBike 智慧調度｜{_DYNAMIC_VERSION.system_version()}"
+        )
     return _ORIGINAL_SET_PAGE_CONFIG(*args, **kwargs)
 
 
 def _versioned_caption(body, *args, **kwargs):
     if isinstance(body, str) and body.strip().startswith("系統版本："):
-        body = (
-            f"系統版本：{SYSTEM_VERSION}｜第{SYSTEM_GENERATION}代｜"
-            f"調整 {VERSION_PENDING_CHANGE_COUNT}/{VERSION_CHANGE_THRESHOLD}"
-        )
+        body = _DYNAMIC_VERSION.caption_text()
     return _ORIGINAL_CAPTION(body, *args, **kwargs)
 
 
 def _replace_legacy_version_badge(body: str) -> str:
     marker = '<div id="jarvis-secret-trigger" class="dispatch-version-badge" title="">測試版</div>'
     if marker in body:
-        body = body.replace(
-            marker,
-            f'<div id="jarvis-secret-trigger" class="dispatch-version-badge" title="">{SYSTEM_VERSION} · 第{SYSTEM_GENERATION}代</div>',
-            1,
-        )
+        body = body.replace(marker, _DYNAMIC_VERSION.badge_html(), 1)
     return body
 
 
@@ -473,7 +477,7 @@ def _versioned_markdown(body, *args, **kwargs):
         body = _replace_legacy_version_badge(body)
         stripped = body.lstrip()
         if stripped.startswith("#### V29 更新內容") or stripped.startswith("### V29 更新內容"):
-            body = SYSTEM_CHANGELOG_MD
+            body = _DYNAMIC_VERSION.changelog_md()
     return _ORIGINAL_MARKDOWN(body, *args, **kwargs)
 
 

@@ -203,6 +203,26 @@ def _ensure_fresh_compat_module() -> None:
 _ensure_fresh_compat_module()
 install_component_declare_compat = _compat_module.install_component_declare_compat
 
+# Version caption/badge/changelog must show the count from the compat file
+# on disk, not import-time constants of a possibly stale cached module
+# (online it stayed at 調整 2/5 with 14 entries on disk = 4/5, and the
+# reload above did not take effect in that process). This main script
+# re-executes every rerun, so installing the dynamic wrappers here — on
+# top of whatever st.caption/st.markdown currently are, delegating to the
+# unwrapped originals — guarantees the displayed version tracks the file.
+from version_display import install_dynamic_version_ui as _install_dynamic_version_ui
+
+_install_dynamic_version_ui(
+    st,
+    Path(__file__).with_name("streamlit_component_compat.py"),
+    fallback_changes=getattr(_compat_module, "POST_V30_CHANGES", ()),
+    original_caption=getattr(_compat_module, "_ORIGINAL_CAPTION", None),
+    original_markdown=getattr(_compat_module, "_ORIGINAL_MARKDOWN", None),
+    original_set_page_config=getattr(
+        _compat_module, "_ORIGINAL_SET_PAGE_CONFIG", None
+    ),
+)
+
 APP_TIMEZONE = ZoneInfo("Asia/Taipei")
 
 NIGHT_SHIFT_END_HOUR = 7

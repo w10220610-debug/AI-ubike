@@ -34,6 +34,7 @@ _install_streamlit_stub()
 
 import streamlit_component_compat as compat
 from fast_mode import resolve_query_mode
+from version_display import DynamicVersion, install_dynamic_version_ui
 
 
 def test_version_progress_formula():
@@ -95,3 +96,75 @@ def test_query_mode_absent_or_unknown_does_not_interfere():
     # 參數消失後重新帶入同值，要能再套用。
     mode, applied = resolve_query_mode("fast", None)
     assert mode == "極速調度"
+
+
+def _write_compat_source(path, entry_count):
+    entries = ",\n".join(
+        f'    ("2026-12-30", "調整 {i}")' for i in range(entry_count)
+    )
+    path.write_text(
+        f"POST_V30_CHANGES = (\n{entries},\n)\n", encoding="utf-8"
+    )
+
+
+def test_dynamic_version_ignores_stale_module_constants(tmp_path):
+    # 線上情境：模組常數停在 12 筆（調整 2/5），檔案已是 14 筆（4/5）。
+    source = tmp_path / "streamlit_component_compat.py"
+    _write_compat_source(source, 14)
+    stale_fallback = tuple(("2026-09-07", f"舊 {i}") for i in range(12))
+    dynamic = DynamicVersion(source, stale_fallback)
+    assert dynamic.caption_text() == "系統版本：V32｜第32代｜調整 4/5"
+    assert "V32 · 第32代" in dynamic.badge_html()
+    assert "調整進度｜4/5" in dynamic.changelog_md()
+
+
+def test_dynamic_version_tracks_file_changes_without_reinstall(tmp_path):
+    source = tmp_path / "streamlit_component_compat.py"
+    _write_compat_source(source, 14)
+    dynamic = DynamicVersion(source, ())
+    assert dynamic.generation_pending() == (32, 4)
+    _write_compat_source(source, 15)
+    assert dynamic.generation_pending() == (33, 0)
+    assert dynamic.caption_text() == "系統版本：V33｜第33代｜調整 0/5"
+
+
+def test_dynamic_wrapper_overrides_stale_compat_wrapper(tmp_path):
+    # st.caption 已被舊 compat wrapper 佔住（會改回 2/5）時，
+    # app.py 安裝的動態 wrapper 委派原始函數，顯示仍須是 4/5。
+    source = tmp_path / "streamlit_component_compat.py"
+    _write_compat_source(source, 14)
+    shown = []
+
+    def original_caption(body, *args, **kwargs):
+        shown.append(body)
+
+    def stale_caption(body, *args, **kwargs):
+        if isinstance(body, str) and body.strip().startswith("系統版本："):
+            body = "系統版本：V32｜第32代｜調整 2/5"
+        return original_caption(body, *args, **kwargs)
+
+    fake_st = types.SimpleNamespace(
+        caption=stale_caption,
+        markdown=lambda body, *a, **k: shown.append(body),
+        set_page_config=lambda *a, **k: shown.append(k.get("page_title")),
+    )
+    install_dynamic_version_ui(
+        fake_st, source, original_caption=original_caption
+    )
+    fake_st.caption("系統版本：V29 正式完整版")
+    assert shown[-1] == "系統版本：V32｜第32代｜調整 4/5"
+    # 非版本 caption 原樣委派；重複安裝不疊 wrapper。
+    fake_st.caption("一般說明")
+    assert shown[-1] == "一般說明"
+    first_wrapper = fake_st.caption
+    install_dynamic_version_ui(
+        fake_st, source, original_caption=original_caption
+    )
+    assert fake_st.caption is first_wrapper
+    # badge 與 changelog 也走動態值。
+    fake_st.markdown(
+        '<div id="jarvis-secret-trigger" class="dispatch-version-badge" title="">測試版</div>'
+    )
+    assert "V32 · 第32代" in shown[-1]
+    fake_st.markdown("#### V29 更新內容")
+    assert "調整進度｜4/5" in shown[-1]
