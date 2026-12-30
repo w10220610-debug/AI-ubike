@@ -159,7 +159,49 @@ from work_orders import (
 
 from performance_cache import compile_legacy_source
 
-from streamlit_component_compat import install_component_declare_compat
+import streamlit_component_compat as _compat_module
+
+
+def _ensure_fresh_compat_module() -> None:
+    """Reload the compat module when its file changed since it was imported.
+
+    Streamlit re-executes this main script on redeploy but keeps imported
+    modules cached, so version constants in streamlit_component_compat
+    (POST_V30_CHANGES count -> 調整 x/5 badge) went stale across pushes.
+    Keying the check on the file digest makes any new change-list entry
+    take effect on the next rerun without a process restart.
+    """
+    import hashlib as _hashlib
+    import importlib as _importlib
+
+    try:
+        digest = _hashlib.sha256(Path(_compat_module.__file__).read_bytes()).hexdigest()
+    except Exception:
+        return
+    if getattr(_compat_module, "_LOADED_SOURCE_DIGEST", None) == digest:
+        return
+    # Restore the unwrapped originals first so reloading does not stack a
+    # second wrapper (with new constants) on top of the old one.
+    import streamlit.components.v1 as _components
+
+    for _target, _attr, _original_name in (
+        (st, "set_page_config", "_ORIGINAL_SET_PAGE_CONFIG"),
+        (st, "caption", "_ORIGINAL_CAPTION"),
+        (st, "markdown", "_ORIGINAL_MARKDOWN"),
+        (st, "selectbox", "_ORIGINAL_SELECTBOX"),
+        (st, "popover", "_ORIGINAL_POPOVER"),
+        (_components, "declare_component", "_ORIGINAL_DECLARE_COMPONENT"),
+        (_components, "html", "_ORIGINAL_COMPONENT_HTML"),
+    ):
+        _original = getattr(_compat_module, _original_name, None)
+        if _original is not None:
+            setattr(_target, _attr, _original)
+    _importlib.reload(_compat_module)
+    _compat_module._LOADED_SOURCE_DIGEST = digest
+
+
+_ensure_fresh_compat_module()
+install_component_declare_compat = _compat_module.install_component_declare_compat
 
 APP_TIMEZONE = ZoneInfo("Asia/Taipei")
 
@@ -13513,9 +13555,20 @@ with st.container(border=True):
     )
     _page_mode_key = f"page_mode::{active_base['token']}::{selected_configuration_type}::{selected_shift}"
     # 專屬入口：網址帶 ?mode=muse／?mode=fast 開頁直接進該模式，不必逐步點選。
-    _mode_param = {"muse": "Muse", "fast": "極速調度"}.get(st.query_params.get("mode"))
-    if _mode_param and _page_mode_key not in st.session_state:
-        st.session_state[_page_mode_key] = _mode_param
+    # 只在 query 值與上次套用的不同時才切換：手動切走後不會被網址參數彈回來，
+    # 換一個 ?mode= 值開啟則會再套用；無參數時不干預使用者選擇。
+    from fast_mode import resolve_query_mode as _resolve_query_mode
+
+    _applied_mode_key = (
+        f"applied_query_mode::{active_base['token']}"
+        f"::{selected_configuration_type}::{selected_shift}"
+    )
+    _mode_to_apply, _new_applied_mode = _resolve_query_mode(
+        st.query_params.get("mode"), st.session_state.get(_applied_mode_key)
+    )
+    st.session_state[_applied_mode_key] = _new_applied_mode
+    if _mode_to_apply:
+        st.session_state[_page_mode_key] = _mode_to_apply
     page_mode = st.radio(
         "工作模式",
         ["一般分析", "智慧調度", "Muse", "極速調度"],

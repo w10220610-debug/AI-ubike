@@ -28,6 +28,27 @@ AVOID_STATIONS = {"臺東轉運站", "臺東縣政府文化處圖書館"}
 
 
 # ---------------------------------------------------------------- 純邏輯
+QUERY_MODE_MAP = {"muse": "Muse", "fast": "極速調度"}
+
+
+def resolve_query_mode(query_value, last_applied):
+    """Decide whether a ?mode= deep link should switch the work mode.
+
+    Returns (mode_to_apply_or_None, new_last_applied). The link applies only
+    when its value differs from the last one applied in this session, so a
+    user who manually switches away is not bounced back by the still-present
+    query param; opening a different ?mode= value applies again. No (or an
+    unknown) query value never interferes and clears the remembered value.
+    """
+    value = str(query_value or "").strip().lower()
+    mode = QUERY_MODE_MAP.get(value)
+    if mode is None:
+        return None, None
+    if value == last_applied:
+        return None, last_applied
+    return mode, value
+
+
 def haversine_km(lat1, lon1, lat2, lon2) -> float:
     radius = 6371.0088
     phi1, phi2 = math.radians(lat1), math.radians(lat2)

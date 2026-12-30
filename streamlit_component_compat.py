@@ -9,6 +9,7 @@ This module provides focused compatibility layers for the old-UI runtime:
 4. configuration-selection compatibility for multi-sheet / multi-zone workflows.
 """
 
+import hashlib
 import inspect
 from typing import Any, Iterable
 
@@ -83,9 +84,30 @@ POST_V30_CHANGES: tuple[tuple[str, str], ...] = (
     ),
 )
 
-_COMPLETED_GENERATIONS_AFTER_V30 = len(POST_V30_CHANGES) // VERSION_CHANGE_THRESHOLD
-VERSION_PENDING_CHANGE_COUNT = len(POST_V30_CHANGES) % VERSION_CHANGE_THRESHOLD
-SYSTEM_GENERATION = VERSION_BASE_GENERATION + _COMPLETED_GENERATIONS_AFTER_V30
+def version_progress(change_count: int) -> tuple[int, int]:
+    """Return (generation, pending_count) for a POST_V30_CHANGES length.
+
+    Counting rule (unchanged): V30 baseline, every 5 functional adjustments
+    advance one generation; the remainder is the pending 調整 count.
+    """
+    count = max(0, int(change_count))
+    return (
+        VERSION_BASE_GENERATION + count // VERSION_CHANGE_THRESHOLD,
+        count % VERSION_CHANGE_THRESHOLD,
+    )
+
+
+def changes_signature(changes: Iterable[tuple[str, str]]) -> str:
+    """Content signature of the change list; changes whenever an entry is added."""
+    payload = "\n".join(f"{date}\t{text}" for date, text in changes)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+# Bound to the actual change-list content so any cache keyed on the version
+# (module reload check in app.py, changelog, badge) refreshes when a new
+# adjustment is appended instead of serving the previous count.
+VERSION_CHANGES_SIGNATURE = changes_signature(POST_V30_CHANGES)
+SYSTEM_GENERATION, VERSION_PENDING_CHANGE_COUNT = version_progress(len(POST_V30_CHANGES))
 SYSTEM_VERSION = f"V{SYSTEM_GENERATION}"
 SYSTEM_BUILD_DATE = "2026-12-30"
 SYSTEM_VERSION_LABEL = f"{SYSTEM_VERSION}｜第{SYSTEM_GENERATION}代"
