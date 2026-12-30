@@ -210,11 +210,24 @@ install_component_declare_compat = _compat_module.install_component_declare_comp
 # re-executes every rerun, so installing the dynamic wrappers here — on
 # top of whatever st.caption/st.markdown currently are, delegating to the
 # unwrapped originals — guarantees the displayed version tracks the file.
-from version_display import install_dynamic_version_ui as _install_dynamic_version_ui
+import version_display as _version_display_module
+
+if not hasattr(_version_display_module, "render_sidebar_version_caption"):
+    # Cached module from before this helper existed; reload so the sidebar
+    # version line can bypass the caption wrapper chain (see version_display).
+    import importlib as _importlib_for_version_display
+
+    _importlib_for_version_display.reload(_version_display_module)
+
+_install_dynamic_version_ui = _version_display_module.install_dynamic_version_ui
+_render_sidebar_version_caption = (
+    _version_display_module.render_sidebar_version_caption
+)
+_COMPAT_SOURCE_PATH = Path(__file__).with_name("streamlit_component_compat.py")
 
 _install_dynamic_version_ui(
     st,
-    Path(__file__).with_name("streamlit_component_compat.py"),
+    _COMPAT_SOURCE_PATH,
     fallback_changes=getattr(_compat_module, "POST_V30_CHANGES", ()),
     original_caption=getattr(_compat_module, "_ORIGINAL_CAPTION", None),
     original_markdown=getattr(_compat_module, "_ORIGINAL_MARKDOWN", None),
@@ -13453,7 +13466,13 @@ if cache_expired:
 
 with st.sidebar:
     st.header("配置")
-    st.caption("系統版本：V29 正式完整版")
+    # 直接即時解析 compat 檔案渲染版本，繞開 caption wrapper 鏈：
+    # 線上曾出現 badge 已 V33、左側 caption 仍被舊 wrapper 改回 V32 2/5。
+    _render_sidebar_version_caption(
+        st,
+        _COMPAT_SOURCE_PATH,
+        fallback_changes=getattr(_compat_module, "POST_V30_CHANGES", ()),
+    )
 
     if st.session_state.pop("base_expired_notice", False):
         st.warning("原配置無法讀取，請重新上傳。")

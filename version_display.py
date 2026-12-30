@@ -16,6 +16,7 @@ originals so a stale compat wrapper cannot rewrite the text back.
 from __future__ import annotations
 
 import ast
+import html
 import os
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
@@ -170,6 +171,37 @@ class DynamicVersion:
 
     def changelog_md(self) -> str:
         return build_changelog_md(self.changes())
+
+
+def render_sidebar_version_caption(
+    st,
+    source_path: str | os.PathLike,
+    *,
+    fallback_changes: Iterable[tuple[str, str]] = (),
+) -> str:
+    """Render the sidebar version line bypassing the caption wrapper chain.
+
+    Online evidence (2026-12-30): the badge (markdown) showed V33 while the
+    sidebar caption stayed at V32 調整 2/5. The dynamic caption wrapper
+    computes the right text, but if its delegate ends up being the stale
+    compat wrapper (``_ORIGINAL_CAPTION`` captured while ``st.caption`` was
+    already wrapped), that delegate rewrites any 「系統版本：」 text back to
+    its import-time constants. The badge survives because the stale
+    markdown wrapper only replaces the legacy badge marker, which the
+    dynamic wrapper has already substituted.
+
+    Rendering the freshly parsed version text through ``st.markdown``
+    sidesteps every caption wrapper, so no stale delegate can rewrite it.
+    A new DynamicVersion is built per call, so the text always tracks the
+    compat file on disk.
+    """
+    text = DynamicVersion(source_path, fallback_changes).caption_text()
+    st.markdown(
+        '<div style="font-size:0.8rem;opacity:0.6;margin:0.25rem 0 0.75rem">'
+        f"{html.escape(text)}</div>",
+        unsafe_allow_html=True,
+    )
+    return text
 
 
 _BADGE_MARKER = (

@@ -34,7 +34,11 @@ _install_streamlit_stub()
 
 import streamlit_component_compat as compat
 from fast_mode import resolve_query_mode
-from version_display import DynamicVersion, install_dynamic_version_ui
+from version_display import (
+    DynamicVersion,
+    install_dynamic_version_ui,
+    render_sidebar_version_caption,
+)
 
 
 def test_version_progress_formula():
@@ -168,3 +172,34 @@ def test_dynamic_wrapper_overrides_stale_compat_wrapper(tmp_path):
     assert "V32 · 第32代" in shown[-1]
     fake_st.markdown("#### V29 更新內容")
     assert "調整進度｜4/5" in shown[-1]
+
+
+def test_sidebar_version_caption_bypasses_stale_caption_wrapper(tmp_path):
+    # 線上情境（2026-12-30）：檔案已 15 筆（V33 調整 0/5）、badge 已 V33，
+    # 但左側 caption 仍被舊 wrapper（常數停在 12 筆）改回 V32 調整 2/5。
+    # sidebar 改走 render_sidebar_version_caption 直接渲染，必須顯示 V33 0/5，
+    # 且完全不經過 st.caption。
+    source = tmp_path / "streamlit_component_compat.py"
+    _write_compat_source(source, 15)
+    stale_fallback = tuple(("2026-09-07", f"舊 {i}") for i in range(12))
+    caption_calls = []
+    markdown_calls = []
+
+    def stale_caption(body, *args, **kwargs):
+        caption_calls.append(body)
+        return "系統版本：V32｜第32代｜調整 2/5"
+
+    fake_st = types.SimpleNamespace(
+        caption=stale_caption,
+        markdown=lambda body, *a, **k: markdown_calls.append((body, k)),
+    )
+    text = render_sidebar_version_caption(
+        fake_st, source, fallback_changes=stale_fallback
+    )
+    assert text == "系統版本：V33｜第33代｜調整 0/5"
+    assert caption_calls == []
+    assert len(markdown_calls) == 1
+    body, kwargs = markdown_calls[0]
+    assert "系統版本：V33｜第33代｜調整 0/5" in body
+    assert "調整 2/5" not in body
+    assert kwargs.get("unsafe_allow_html") is True
