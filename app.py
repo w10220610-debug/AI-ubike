@@ -3678,7 +3678,7 @@ def render_context_strip(
     """顯示目前工作情境，讓使用者不用回頭確認選項。"""
     live_meta = live_meta if isinstance(live_meta, dict) else {}
     fetched_at = html.escape(str(live_meta.get("fetched_at") or "尚未同步"))
-    mode_label = page_mode if page_mode in ("智慧調度", "Muse") else "一般分析"
+    mode_label = page_mode if page_mode in ("智慧調度", "Muse", "極速調度") else "一般分析"
     st.markdown(
         f"""
         <div class="dispatch-context-strip">
@@ -3772,10 +3772,12 @@ def render_low_battery_threshold_controls(
     st.session_state[priority_key] = priority_threshold
 
     with st.container(border=True):
-        st.markdown(
-            f"**⚡ {page_mode}｜低電量柱號門檻**  "
-            "\n一般分析直接顯示第二門檻柱號；第一門檻按「查低電量柱號」才展開。不影響智慧調度推薦分數或順序。"
+        threshold_note = (
+            "極速調度首選站兩個門檻都顯示；備選站只顯示第二門檻。"
+            if page_mode == "極速調度"
+            else "一般分析直接顯示第二門檻柱號；第一門檻按「查低電量柱號」才展開。不影響智慧調度推薦分數或順序。"
         )
+        st.markdown(f"**⚡ {page_mode}｜低電量柱號門檻**  \n{threshold_note}")
         threshold_col, priority_col = st.columns(2)
         with threshold_col:
             threshold = int(
@@ -4702,6 +4704,11 @@ st.set_page_config(
 
 _UPDATE_CONTENT_MD = f"""
 #### {APP_VERSION} 更新內容
+
+**2026/12/30｜新增極速調度模式（概念版）**
+- 工作模式新增「極速調度」：結合一般分析、智慧調度、Muse 一頁工作台，狀態列＋下一站首選主卡＋2 個備選站，其餘收合；網址帶 ?mode=fast 直接進入，舊三個模式保留不變。
+- 首選主卡顯示目前／標準、選站理由、解綁車、下／上車、逐台上車排序、做完結果與工作回報簡寫；完成本站自動更新車上排序並立刻推算下一站，換備選站可輪替候選。推算以最大調度量為主，快滿／快沒車加權，重要站優先，市中心 D1 略優先。
+- 電池雙門檻沿用上方設定：首選站兩個門檻都顯示（台數＋柱號＋電量），備選站只顯示第二門檻；只查詢首選＋備選共 3 站電池，主卡顯示本次推算耗時與資料時間。
 
 **2026/12/28｜Muse 模式自動運行修正**
 - 網址帶 ?mode=muse 開頁直接進 Muse 模式；即時車數沿用頁面每分鐘自動同步，Muse 區直接讀最新資料，不必輸入查詢。
@@ -13505,12 +13512,13 @@ with st.container(border=True):
         key=f"shift::{active_base['token']}",
     )
     _page_mode_key = f"page_mode::{active_base['token']}::{selected_configuration_type}::{selected_shift}"
-    # Muse 專屬入口：網址帶 ?mode=muse 開頁直接進 Muse 模式，不必逐步點選。
-    if st.query_params.get("mode") == "muse" and _page_mode_key not in st.session_state:
-        st.session_state[_page_mode_key] = "Muse"
+    # 專屬入口：網址帶 ?mode=muse／?mode=fast 開頁直接進該模式，不必逐步點選。
+    _mode_param = {"muse": "Muse", "fast": "極速調度"}.get(st.query_params.get("mode"))
+    if _mode_param and _page_mode_key not in st.session_state:
+        st.session_state[_page_mode_key] = _mode_param
     page_mode = st.radio(
         "工作模式",
-        ["一般分析", "智慧調度", "Muse"],
+        ["一般分析", "智慧調度", "Muse", "極速調度"],
         horizontal=True,
         key=_page_mode_key,
     )
@@ -13568,7 +13576,7 @@ if combined_station_locations:
     aggregate_meta["station_locations"] = merged_locations
 
 previous_live_meta = status_cache.get("metadata", {}).get(current_context_key, {})
-render_low_battery_threshold_controls(
+battery_thresholds = render_low_battery_threshold_controls(
     active_base["token"],
     page_mode=page_mode,
 )
@@ -13760,6 +13768,21 @@ with st.expander("即時資料狀態與配對明細", expanded=False):
             except Exception as exc:
                 st.error(f"YouBike 官網同步發生未預期錯誤：{exc}")
 
+
+if page_mode == "極速調度":
+    from fast_mode import render_fast_mode
+
+    render_fast_mode(
+        base_df,
+        configuration_type=selected_configuration_type,
+        shift=selected_shift,
+        live_meta=previous_live_meta,
+        token=active_base["token"],
+        thresholds=battery_thresholds,
+        station_locations=aggregate_meta.get("station_locations") or combined_station_locations,
+        shared_location=shared_location,
+    )
+    st.stop()
 
 if page_mode == "Muse":
     from muse_mode import render_muse_mode

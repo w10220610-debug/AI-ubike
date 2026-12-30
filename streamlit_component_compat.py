@@ -77,6 +77,10 @@ POST_V30_CHANGES: tuple[tuple[str, str], ...] = (
         "2026-12-30",
         "Muse 模式開場即顯示任務站＋最大調度量前段場站即時數，不必先輸入，MUSE_STATIONS_JSON 開場不再是空陣列。",
     ),
+    (
+        "2026-12-30",
+        "新增極速調度模式（概念版）：結合一般分析、智慧調度、Muse 一頁工作台，首選主卡＋2 備選站，電池雙門檻首選雙顯示、備選只顯示第二門檻，?mode=fast 直達。",
+    ),
 )
 
 _COMPLETED_GENERATIONS_AFTER_V30 = len(POST_V30_CHANGES) // VERSION_CHANGE_THRESHOLD
