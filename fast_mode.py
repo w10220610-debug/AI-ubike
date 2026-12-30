@@ -230,9 +230,9 @@ def apply_completion(truck_order, candidate: dict) -> list[int]:
 
 
 def format_battery_bikes(bikes) -> str:
-    """柱號＋電量清單文字；無符合車輛回「無」。"""
+    """只顯示柱號清單（不顯示每台電量）；無符合車輛回「無」。"""
     items = [
-        f"柱 {bike.get('pillar_no') or '?'} · {int(bike.get('battery_power', 0))}%"
+        f"柱 {bike.get('pillar_no') or '?'}"
         for bike in (bikes or [])
     ]
     return "　".join(items) if items else "無"

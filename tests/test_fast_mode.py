@@ -84,9 +84,13 @@ def test_select_alt_becomes_primary_and_battery_format():
     assert [c["station"] for c in order_candidates(candidates, "Z")] == ["A", "B", "C"]
     assert order_candidates([], "B") == []
     assert format_battery_bikes([]) == "無"
-    assert format_battery_bikes(
-        [{"pillar_no": "12", "battery_power": 22}]
-    ) == "柱 12 · 22%"
+    # 只顯示柱號，不顯示每台電量百分比。
+    formatted = format_battery_bikes(
+        [{"pillar_no": "02", "battery_power": 43},
+         {"pillar_no": "07", "battery_power": 65}]
+    )
+    assert formatted == "柱 02　柱 07"
+    assert "%" not in formatted and "43" not in formatted
 
 
 def test_alt_card_is_button_and_swap_button_removed():
@@ -98,7 +102,7 @@ def test_alt_card_is_button_and_swap_button_removed():
                "priority_bikes": [{"pillar_no": "7", "battery_power": 31}]}
     label = _alt_button_label(candidate, battery, priority_threshold=40)
     assert "備選站" in label and "目前 8／3" in label and "標準 2／2" in label
-    assert "≤40%" in label and "柱 7 · 31%" in label
+    assert "≤40%" in label and "柱 7" in label and "31%" not in label
     assert "≤89%" not in label  # 備選只顯示第二門檻
     source = (Path(__file__).resolve().parents[1] / "fast_mode.py").read_text(
         encoding="utf-8"
