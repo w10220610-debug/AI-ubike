@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fast_mode import (
+    NTTU_ZHIBEN_STATIONS,
     apply_completion,
     build_action,
     format_battery_bikes,
@@ -126,3 +127,26 @@ def test_finalize_only_top3_and_minimal_html():
     alt_html = _station_html(top[1], battery, threshold=89,
                              priority_threshold=40, primary=False)
     assert "≤89%" not in alt_html and "≤40%" in alt_html
+
+
+def test_nttu_zhiben_excluded_from_recommendations():
+    # 東大歸外圍知本：就算調度量最大，自動推薦也不出現東大 9 站。
+    rows = [_row(name, 14, 2, 6, 2) for name in sorted(NTTU_ZHIBEN_STATIONS)]
+    rows.append(_row("市中心站", 5, 2, 2, 2))
+    candidates = score_candidates(build_station_records(rows), [])
+    names = [c["station"] for c in candidates]
+    assert names == ["市中心站"]
+    assert not (set(names) & NTTU_ZHIBEN_STATIONS)
+
+
+def test_nttu_zhiben_important_and_search_still_available():
+    # 指定重要站時東大站仍進推薦；手動搜尋查 records 也仍含東大站。
+    rows = [
+        _row("臺東大學鏡心書院", 8, 2, 3, 2),
+        _row("市中心站", 12, 2, 2, 2),
+    ]
+    records = build_station_records(rows, important=["臺東大學鏡心書院"])
+    candidates = score_candidates(records, [])
+    assert candidates[0]["station"] == "臺東大學鏡心書院"
+    shown = [r for r in records if "鏡心" in r["station"]]
+    assert [r["station"] for r in shown] == ["臺東大學鏡心書院"]

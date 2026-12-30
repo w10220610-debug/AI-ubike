@@ -28,6 +28,21 @@ from muse_mode import (
 # 解放車的地方：非重要站時降權避開（阿北 2026-12-29 定版）。
 AVOID_STATIONS = {"臺東轉運站", "臺東縣政府文化處圖書館"}
 
+# 東大知本校區歸外圍、偏知本，離市區有距離（阿北 2026-12-30 附地圖明定）：
+# 自動推薦（首選＋備選）不出現這 9 站；指定為重要站時仍可進推薦，
+# 手動搜尋直接查 records、不經 score_candidates，照樣查得到。
+NTTU_ZHIBEN_STATIONS = {
+    "國立臺東大學知本校區正門",
+    "臺東大學人文學院",
+    "臺東大學師範學院",
+    "臺東大學理工學院",
+    "臺東大學第一學生宿舍",
+    "臺東大學第二宿舍餐飲中心",
+    "臺東大學學生活動中心",
+    "臺東大學鏡心書院",
+    "圖書資訊館及行政服務大樓",
+}
+
 
 # ---------------------------------------------------------------- 純邏輯
 QUERY_MODE_MAP = {"muse": "Muse", "fast": "極速調度"}
@@ -155,6 +170,8 @@ def score_candidates(records, truck_order, *, done_names=None, distances=None) -
     for record in records:
         name = record["station"]
         if name in done or record.get("diff_20") is None or record.get("diff_20e") is None:
+            continue
+        if name in NTTU_ZHIBEN_STATIONS and not record.get("important"):
             continue
         action = build_action(record, truck_order)
         volume = action["feasible_volume"]
