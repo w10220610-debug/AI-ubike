@@ -2,7 +2,8 @@
 
 設計：
 - 畫面只留狀態列、首選主卡、2 個備選站與必要輸入；說明／理由／摘要全拿掉。
-- 資料區用單一 HTML 區塊渲染，互動元件只留車上排序、完成／換備選、收合設定。
+- 首選主卡用單一 HTML 區塊渲染；備選站整卡就是按鈕，點哪站哪站變首選，
+  不再有「換備選站」小按鈕。互動元件只留車上排序、備選卡、完成本站、收合設定。
 - 推算用 base_df 真實即時數；有效車數＝在站＋綁車，0/1 分開不互抵，
   一車最多 16 台，車上排序車頭往車尾（0=一般車、1=電動車）。
 - 評分：最大調度量（可行量）為主，快滿／快沒車加權，重要站優先，
@@ -208,11 +209,19 @@ def finalize_candidates(candidates, truck_order):
     return top
 
 
-def rotate_candidates(candidates, offset: int) -> list[dict]:
-    if not candidates:
-        return []
-    offset %= len(candidates)
-    return candidates[offset:] + candidates[:offset]
+def order_candidates(candidates, selected_name=None) -> list[dict]:
+    """點選備選站後重排顯示順序：被點的站變首選，其餘照評分順序跟在後面。
+
+    原本的首選因此回到備選列（第二個），不會消失；選到的站若已不在候選
+    （已完成／可行量變 0）就忽略選擇，照評分順序顯示。
+    """
+    candidates = list(candidates or [])
+    if not candidates or not selected_name:
+        return candidates
+    selected = [c for c in candidates if c["station"] == selected_name]
+    if not selected:
+        return candidates
+    return selected + [c for c in candidates if c["station"] != selected_name]
 
 
 def apply_completion(truck_order, candidate: dict) -> list[int]:
@@ -243,6 +252,10 @@ _CSS = """
 .fx-report{display:block;font-size:1.3rem;font-weight:900;letter-spacing:.05em;
   background:rgba(120,200,255,.14);border-radius:10px;padding:.45rem .7rem;margin:.45rem 0;user-select:all}
 .fx-red{color:#ff5252;font-weight:800}
+div[class*="st-key-fast_alt_"] button{width:100%;height:auto;min-height:4.5rem;
+  padding:.65rem .85rem;border-radius:12px;text-align:left;justify-content:flex-start;
+  white-space:normal;line-height:1.45;margin:.2rem 0}
+div[class*="st-key-fast_alt_"] button p{text-align:left;font-size:1rem;margin:0}
 </style>
 """
 
@@ -331,6 +344,34 @@ def _station_html(candidate, battery_result, *, threshold, priority_threshold, p
     return f'<div class="{"fx-card" if primary else "fx-alt"}">' + "".join(rows) + "</div>"
 
 
+def _alt_button_label(candidate, battery_result, *, priority_threshold) -> str:
+    """備選站整卡按鈕的文字：資訊與原本備選卡相同，點下去就變首選。"""
+    empty = candidate["empty_docks"] if candidate["empty_docks"] is not None else "—"
+    distance = (
+        f'｜{candidate["distance_km"]:.1f} km' if candidate.get("distance_km") is not None else ""
+    )
+    lines = [
+        f'**{candidate["station"]}**　👆 點這站改為首選',
+        f'目前 {candidate["cur_20"]}／{candidate["cur_20e"]}'
+        f'｜標準 {candidate["std_20"]}／{candidate["std_20e"]}｜空柱 {empty}{distance}',
+    ]
+    if candidate["tied_20"] or candidate["tied_20e"]:
+        lines.append(f'🔓 解綁車：0 車 {candidate["tied_20"]}｜1 車 {candidate["tied_20e"]}')
+    lines.append(
+        f'⬇️ 下 {candidate["unload_20"]}／{candidate["unload_20e"]}'
+        f'　⬆️ 上 {candidate["load_20"]}／{candidate["load_20e"]}'
+    )
+    if not isinstance(battery_result, dict) or battery_result.get("error"):
+        lines.append("🔋 —")
+    else:
+        priority = battery_result.get("priority_bikes") or []
+        lines.append(
+            f':red[🔋 ≤{priority_threshold}%：{len(priority)} 台]　'
+            f'{format_battery_bikes(priority)}'
+        )
+    return "  \n".join(lines)
+
+
 def render_fast_mode(
     base_df,
     *,
@@ -350,9 +391,8 @@ def render_fast_mode(
     tied_key = f"fast_tied_input::{context}"
     important_key = f"fast_important_input::{context}"
     done_key = f"fast_done::{context}"
-    offset_key = f"fast_offset::{context}"
+    selected_key = f"fast_selected::{context}"
     st.session_state.setdefault(done_key, [])
-    st.session_state.setdefault(offset_key, 0)
 
     truck_text = st.text_input(
         "🚚 車上排序（車頭→車尾，0=一般 1=電動）",
@@ -384,7 +424,7 @@ def render_fast_mode(
         records, truck_order,
         done_names=st.session_state[done_key], distances=distances,
     )
-    ranked = rotate_candidates(candidates, int(st.session_state[offset_key] or 0))
+    ranked = order_candidates(candidates, st.session_state.get(selected_key))
     top = finalize_candidates(ranked, truck_order)
     battery = _battery_for_stations(
         st, top, threshold=threshold, priority_threshold=priority_threshold,
@@ -402,19 +442,30 @@ def render_fast_mode(
     if not top:
         body = '<div class="fx-card"><div class="fx-name">✅ 無需調度</div></div>'
     else:
-        body = "".join(
-            _station_html(
-                candidate, battery.get(candidate["station"]),
-                threshold=threshold, priority_threshold=priority_threshold,
-                primary=index == 0,
-            )
-            for index, candidate in enumerate(top)
+        body = _station_html(
+            top[0], battery.get(top[0]["station"]),
+            threshold=threshold, priority_threshold=priority_threshold,
+            primary=True,
         )
-    # 狀態列＋首選＋備選一次 HTML 渲染，不逐列建元件。
+    # 狀態列＋首選主卡一次 HTML 渲染；備選站整卡是按鈕，點哪站哪站變首選。
     st.markdown(_CSS + f'<div class="fx">{status}{body}</div>', unsafe_allow_html=True)
 
     if top:
         primary = top[0]
+
+        def _select(station_name):
+            st.session_state[selected_key] = station_name
+
+        for index, candidate in enumerate(top[1:], start=1):
+            st.button(
+                _alt_button_label(
+                    candidate, battery.get(candidate["station"]),
+                    priority_threshold=priority_threshold,
+                ),
+                key=f"fast_alt_{index}",
+                on_click=_select, args=(candidate["station"],),
+                use_container_width=True,
+            )
 
         def _complete(candidate=primary):
             st.session_state[truck_key] = "".join(
@@ -424,16 +475,10 @@ def render_fast_mode(
             if candidate["station"] not in done:
                 done.append(candidate["station"])
             st.session_state[done_key] = done
-            st.session_state[offset_key] = 0
+            st.session_state[selected_key] = None
 
-        def _swap():
-            st.session_state[offset_key] = int(st.session_state.get(offset_key) or 0) + 1
-
-        done_col, swap_col = st.columns(2)
-        done_col.button("✅ 完成本站", key=f"fast_done_btn::{context}",
-                        on_click=_complete, use_container_width=True, type="primary")
-        swap_col.button("換備選站", key=f"fast_swap_btn::{context}",
-                        on_click=_swap, use_container_width=True)
+        st.button("✅ 完成本站", key=f"fast_done_btn::{context}",
+                  on_click=_complete, use_container_width=True, type="primary")
 
     with st.expander("設定／搜尋", expanded=False):
         st.text_area("綁車（每行：站名 綁車0車 綁車1車）", key=tied_key, height=80)
@@ -452,6 +497,6 @@ def render_fast_mode(
 
         def _reset_done():
             st.session_state[done_key] = []
-            st.session_state[offset_key] = 0
+            st.session_state[selected_key] = None
 
         st.button("重置已完成", key=f"fast_reset_done::{context}", on_click=_reset_done)

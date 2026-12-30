@@ -8,7 +8,7 @@ from fast_mode import (
     apply_completion,
     build_action,
     format_battery_bikes,
-    rotate_candidates,
+    order_candidates,
     score_candidates,
 )
 from muse_mode import build_station_records
@@ -74,14 +74,37 @@ def test_action_tied_report_and_completion():
     assert apply_completion([], candidate) == action["truck_order_after"]
 
 
-def test_rotate_and_battery_format():
+def test_select_alt_becomes_primary_and_battery_format():
     candidates = [{"station": "A"}, {"station": "B"}, {"station": "C"}]
-    assert [c["station"] for c in rotate_candidates(candidates, 1)] == ["B", "C", "A"]
-    assert rotate_candidates([], 1) == []
+    # 點備選 B：B 變首選，原首選 A 回到備選列第一個，不消失。
+    assert [c["station"] for c in order_candidates(candidates, "B")] == ["B", "A", "C"]
+    assert [c["station"] for c in order_candidates(candidates, "C")] == ["C", "A", "B"]
+    # 沒選／選到的站已不在候選：照評分順序。
+    assert [c["station"] for c in order_candidates(candidates, None)] == ["A", "B", "C"]
+    assert [c["station"] for c in order_candidates(candidates, "Z")] == ["A", "B", "C"]
+    assert order_candidates([], "B") == []
     assert format_battery_bikes([]) == "無"
     assert format_battery_bikes(
         [{"pillar_no": "12", "battery_power": 22}]
     ) == "柱 12 · 22%"
+
+
+def test_alt_card_is_button_and_swap_button_removed():
+    from fast_mode import _alt_button_label
+
+    rows = [_row("備選站", 8, 2, 3, 2)]
+    candidate = score_candidates(build_station_records(rows), [])[0]
+    battery = {"low_bikes": [{"pillar_no": "3", "battery_power": 50}],
+               "priority_bikes": [{"pillar_no": "7", "battery_power": 31}]}
+    label = _alt_button_label(candidate, battery, priority_threshold=40)
+    assert "備選站" in label and "目前 8／3" in label and "標準 2／2" in label
+    assert "≤40%" in label and "柱 7 · 31%" in label
+    assert "≤89%" not in label  # 備選只顯示第二門檻
+    source = (Path(__file__).resolve().parents[1] / "fast_mode.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'button("換備選站"' not in source and "fast_swap" not in source
+    assert "_alt_button_label" in source and "完成本站" in source
 
 
 def test_finalize_only_top3_and_minimal_html():
