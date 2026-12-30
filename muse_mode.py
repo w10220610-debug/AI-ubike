@@ -95,6 +95,26 @@ def build_station_records(rows, tied=None, important=None) -> list[dict]:
     return records
 
 
+def select_shown_records(records, task_names=None, keyword: str = "", limit: int = 40) -> list[dict]:
+    """開場就要有即時數可讀：預設顯示最大調度量前段＋任務站，不必先輸入。
+
+    2026-12-29 夜班實測：舊版只顯示任務站，開場未輸入時
+    MUSE_STATIONS_JSON 為 []，只能切一般分析頁交叉讀，拖慢報站。
+    有關鍵字時改為站名搜尋（查特定站用）。
+    """
+    keyword = str(keyword or "").strip()
+    if keyword:
+        return [r for r in records if keyword in r["station"]]
+    task = [r for r in records if r["station"] in set(task_names or [])]
+    rest = [r for r in records if r not in task]
+    rest.sort(key=lambda r: (
+        -(abs(r["diff_20"] or 0) + abs(r["diff_20e"] or 0)),
+        r["empty_docks"] if r["empty_docks"] is not None else 999,
+        r["station"],
+    ))
+    return (task + rest)[:max(limit, len(task))]
+
+
 def _unload_from_tail(order: list[int], need: dict[int, int]) -> tuple[list[int], int]:
     """從車尾卸指定車種；回傳 (卸後排列, 最多需暫移台數)。手動調整永遠允許。"""
     order = list(order)
@@ -213,7 +233,7 @@ def render_muse_mode(base_df, *, configuration_type: str, shift: str,
     st.code(
         "MUSE_AI_INSTRUCTIONS\n"
         "你是調度員的 AI 大腦，本頁是你的專屬工作台，界面給你讀、不是給人看。\n"
-        "1. 即時車數自動更新，直接讀 MUSE_STATIONS_JSON，不要逐步點選查詢。\n"
+        "1. 即時車數自動更新，直接讀 MUSE_STATIONS_JSON（開場即有任務站＋最大調度量前段，不用先輸入；查特定站用 MUSE_FILTER），不要逐步點選查詢。\n"
         "2. 任務由主人交代：班別、配置表、重要場站、綁車地點數量、車上排序。\n"
         "   綁車是公司系統資料、只能由主人轉述，填入 MUSE_TIED_INPUT（站名 綁車2.0 綁車2.0E）。\n"
         "3. 計算：有效車數=在站+綁車，2.0/2.0E 分開不互抵；多出標準上車、缺標準下車補。\n"
@@ -260,9 +280,7 @@ def render_muse_mode(base_df, *, configuration_type: str, shift: str,
     # 即時資料由頁面上方同步元件每分鐘自動更新，Muse 區直接讀最新 base_df，
     # 不需要為了查詢再輸入任何東西；輸入欄只放任務資料（綁車／重要站／排序）。
     task_names = [name for name in dict.fromkeys([*important, *tied]) if name in known]
-    shown = [r for r in records if r["station"] in task_names]
-    if keyword.strip():
-        shown = [r for r in records if keyword.strip() in r["station"]]
+    shown = select_shown_records(records, task_names=task_names, keyword=keyword)
     plan = plan_trips(records, truck_order=truck_order, scope_names=task_names)
 
     meta = {
@@ -270,6 +288,8 @@ def render_muse_mode(base_df, *, configuration_type: str, shift: str,
         "configuration": configuration_type,
         "shift": shift,
         "station_count": len(records),
+        "shown_count": len(shown),
+        "shown_rule": "keyword search, else task stations + top dispatch volume",
         "live_fetched_at": (live_meta or {}).get("fetched_at", "") if isinstance(live_meta, dict) else "",
         "live_source_time": (live_meta or {}).get("latest_source_time", "") if isinstance(live_meta, dict) else "",
         "tied_input_errors": tied_errors,

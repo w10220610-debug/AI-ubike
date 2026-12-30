@@ -79,9 +79,26 @@ def test_truck_order_unload_from_tail():
     assert unload_step["temp_move_max"] == 0  # 電車在車尾，不用暫移
 
 
+
+def test_shown_records_not_empty_at_opening():
+    from muse_mode import select_shown_records
+    records = build_station_records(SIX)
+    # 開場未輸入任何任務站：不能是空的，且最大調度量站在最前段
+    shown = select_shown_records(records)
+    assert shown, "opening JSON must not be empty"
+    assert shown[0]["station"] == "臺東表演藝術創生基地"
+    # 任務站即使調度量小也要在顯示清單內
+    shown2 = select_shown_records(records, task_names=["柳州街停車場"], limit=2)
+    assert "柳州街停車場" in [r["station"] for r in shown2]
+    # 關鍵字查特定站
+    assert [r["station"] for r in select_shown_records(records, keyword="秀泰")] == ["秀泰影城"]
+
+
 if __name__ == "__main__":
     test_parse_inputs()
     test_tied_effective_counts()
     test_plan_trips_capacity_and_totals()
     test_truck_order_unload_from_tail()
+    test_shown_records_not_empty_at_opening()
     print("muse_mode tests passed")
+
