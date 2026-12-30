@@ -241,6 +241,58 @@ def order_candidates(candidates, selected_name=None) -> list[dict]:
     return selected + [c for c in candidates if c["station"] != selected_name]
 
 
+def promote_selected(records, candidates, selected_name, truck_order) -> list[dict]:
+    """搜尋／點選指定站直接變首選主卡，原首選回到備選列第一個。
+
+    指定站不在自動推薦候選裡也要能變首選：東大 9 站（推薦排除）、
+    已完成站、目前無可行調度量的站，都從 records 直接建主卡動作；
+    其餘候選照評分順序跟在後面，不消失。
+    """
+    candidates = list(candidates or [])
+    if not selected_name:
+        return candidates
+    ordered = order_candidates(candidates, selected_name)
+    if ordered and ordered[0]["station"] == selected_name:
+        return ordered
+    record = next((r for r in records or [] if r["station"] == selected_name), None)
+    if record is None:
+        return candidates
+    manual = {
+        **record,
+        **build_action(record, truck_order),
+        "score": None,
+        "reason": "搜尋指定",
+        "distance_km": None,
+    }
+    return [manual] + [c for c in candidates if c["station"] != selected_name]
+
+
+def build_search_entries(records, truck_order) -> list[dict]:
+    """懸浮搜尋資料：全部場站（含東大 9 站），每筆帶目前／標準與下／上車。
+
+    前端即時過濾、點選後以 ?fast_station= 回到極速頁變首選主卡；
+    推薦排除東大不影響搜尋，配置正常／已完成的站也照樣搜得到、點得動。
+    """
+    entries = []
+    for record in records or []:
+        action = build_action(record, truck_order)
+        def _disp(value):
+            return "—" if value is None else value
+        entries.append({
+            "name": record["station"],
+            "region": "｜".join(
+                part for part in (record.get("district"), record.get("zone")) if part
+            ),
+            "status": (
+                f"目前 {_disp(record.get('cur_20'))}／{_disp(record.get('cur_20e'))}"
+                f"｜標準 {record.get('std_20')}／{record.get('std_20e')}"
+                f"｜⬇️下 {action['unload_20']}／{action['unload_20e']}"
+                f" ⬆️上 {action['load_20']}／{action['load_20e']}"
+            ),
+        })
+    return entries
+
+
 def apply_completion(truck_order, candidate: dict) -> list[int]:
     """完成本站後的新車上排序（以主卡動作為準）。"""
     return list(candidate.get("truck_order_after") or [])
@@ -329,7 +381,8 @@ def _station_html(candidate, battery_result, *, threshold, priority_threshold, p
     )
     rows = [
         f'<div class="fx-name">{"➡️ " if primary else ""}{esc(candidate["station"])}</div>',
-        f'<div class="fx-row">目前 <b>{candidate["cur_20"]}／{candidate["cur_20e"]}</b>'
+        f'<div class="fx-row">目前 <b>{candidate["cur_20"] if candidate["cur_20"] is not None else "—"}'
+        f'／{candidate["cur_20e"] if candidate["cur_20e"] is not None else "—"}</b>'
         f'｜標準 {candidate["std_20"]}／{candidate["std_20e"]}｜空柱 {empty}{distance}</div>',
     ]
     if candidate["tied_20"] or candidate["tied_20e"]:
@@ -369,7 +422,8 @@ def _alt_button_label(candidate, battery_result, *, priority_threshold) -> str:
     )
     lines = [
         f'**{candidate["station"]}**　👆 點這站改為首選',
-        f'目前 {candidate["cur_20"]}／{candidate["cur_20e"]}'
+        f'目前 {candidate["cur_20"] if candidate["cur_20"] is not None else "—"}'
+        f'／{candidate["cur_20e"] if candidate["cur_20e"] is not None else "—"}'
         f'｜標準 {candidate["std_20"]}／{candidate["std_20e"]}｜空柱 {empty}{distance}',
     ]
     if candidate["tied_20"] or candidate["tied_20e"]:
@@ -399,7 +453,8 @@ def render_fast_mode(
     thresholds=(89, 40),
     station_locations=None,
     shared_location=None,
-) -> None:
+) -> list[dict]:
+    """渲染極速頁；回傳懸浮搜尋資料（全部場站）給 app.py 掛右側工具列。"""
     import streamlit as st
 
     threshold, priority_threshold = thresholds
@@ -437,11 +492,23 @@ def render_fast_mode(
         except (KeyError, TypeError, ValueError):
             distances = {}
 
+    # 懸浮搜尋點選以 ?fast_station= 回來：先存進 session 再清網址參數，
+    # 避免清參數觸發 rerun 時遺失選擇（比照智慧調度 dispatch_station）。
+    requested_station = str(st.query_params.get("fast_station") or "").strip()
+    if requested_station:
+        if any(r["station"] == requested_station for r in records):
+            st.session_state[selected_key] = requested_station
+        del st.query_params["fast_station"]
+
     candidates = score_candidates(
         records, truck_order,
         done_names=st.session_state[done_key], distances=distances,
     )
-    ranked = order_candidates(candidates, st.session_state.get(selected_key))
+    ranked = promote_selected(
+        records, candidates, st.session_state.get(selected_key), truck_order
+    )
+    if ranked and ranked[0].get("distance_km") is None:
+        ranked[0]["distance_km"] = distances.get(ranked[0]["station"])
     top = finalize_candidates(ranked, truck_order)
     battery = _battery_for_stations(
         st, top, threshold=threshold, priority_threshold=priority_threshold,
@@ -517,3 +584,5 @@ def render_fast_mode(
             st.session_state[selected_key] = None
 
         st.button("重置已完成", key=f"fast_reset_done::{context}", on_click=_reset_done)
+
+    return build_search_entries(records, truck_order)

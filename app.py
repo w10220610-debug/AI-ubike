@@ -4005,12 +4005,36 @@ def _build_floating_station_search_html(
     mobile_mode: bool,
     *,
     page_mode: str = "一般分析",
+    fast_entries: list | None = None,
 ) -> str:
-    """快取懸浮搜尋元件 HTML；資料沒變時不重組整段樣式與腳本。"""
+    """快取懸浮搜尋元件 HTML；資料沒變時不重組整段樣式與腳本。
+
+    極速調度（fast_entries 有值）：搜尋資料為全部場站（含東大 9 站），
+    每筆顯示目前／標準＋下／上車，點選以 ?fast_station= 回極速頁變首選主卡；
+    「分析」鍵只在一般分析頁顯示（它跳到分析結果區，極速頁沒有該區塊）。
+    """
     dispatch_mode = page_mode == "智慧調度"
+    fast_mode = page_mode == "極速調度"
     stations = []
+    if fast_mode:
+        for entry in fast_entries or []:
+            station_name = str(entry.get("name") or "").strip()
+            if not station_name:
+                continue
+            stations.append(
+                {
+                    "noDispatch": False,
+                    "name": station_name,
+                    "region": str(entry.get("region") or "").strip(),
+                    "bike": "",
+                    "ebike": "",
+                    "status": str(entry.get("status") or "").strip(),
+                    "anchor": "",
+                }
+            )
     station_columns = ["場站名稱", "行政區", "2.0 缺／多幾台", "2.0E 缺／多幾台"]
     for row_index, (station_name_raw, region_raw, bike_raw, ebike_raw) in enumerate(
+        [] if fast_mode else
         result_df[station_columns].itertuples(index=False, name=None)
     ):
         station_name = str(station_name_raw).strip()
@@ -4031,14 +4055,22 @@ def _build_floating_station_search_html(
     station_payload = json.dumps(stations, ensure_ascii=False).replace("</", "<\\/")
     display_mode = "mobile" if mobile_mode else "desktop"
     page_mode_payload = json.dumps(page_mode, ensure_ascii=False)
+    # 「分析」鍵作用是捲到一般分析的分析結果區；智慧調度與極速調度頁
+    # 沒有該區塊，按了只會跳「找不到分析結果區」，故只在一般分析顯示。
     analysis_button_html = (
         '<button class="uft-button uft-analysis" type="button" '
         'title="跳到調度分析結果">分析</button>'
-        if not dispatch_mode else ""
+        if page_mode == "一般分析" else ""
     )
-    search_title = "🔎 搜尋智慧調度場站" if dispatch_mode else "🔎 搜尋分析結果"
+    search_title = (
+        "🔎 搜尋場站" if fast_mode
+        else "🔎 搜尋智慧調度場站" if dispatch_mode
+        else "🔎 搜尋分析結果"
+    )
     search_hint = (
-        "搜尋目前智慧調度配置中的全部場站｜點選後設為目前選擇｜快捷鍵 Ctrl + K"
+        "全部場站｜點選直接變首選主卡｜Ctrl + K"
+        if fast_mode
+        else "搜尋目前智慧調度配置中的全部場站｜點選後設為目前選擇｜快捷鍵 Ctrl + K"
         if dispatch_mode
         else "搜尋目前範圍內的場站｜配置正常僅於搜尋時顯示｜Ctrl + K"
     )
@@ -4053,6 +4085,7 @@ def _build_floating_station_search_html(
             const displayMode = {json.dumps(display_mode)};
             const pageMode = {page_mode_payload};
             const dispatchMode = pageMode === "智慧調度";
+            const fastMode = pageMode === "極速調度";
             const fingerprint = {json.dumps(floating_fingerprint)};
             const doc = window.parent.document;
             const win = window.parent;
@@ -4549,6 +4582,13 @@ def _build_floating_station_search_html(
                     return;
                 }}
                 setOpen(false);
+                if (fastMode) {{
+                    const targetUrl = new URL(win.location.href);
+                    targetUrl.searchParams.set("fast_station", station.name);
+                    showToast(`首選主卡切換為：${{station.name}}`);
+                    win.location.assign(targetUrl.toString());
+                    return;
+                }}
                 if (dispatchMode) {{
                     const targetUrl = new URL(win.location.href);
                     targetUrl.searchParams.set("dispatch_station", station.name);
@@ -4589,7 +4629,7 @@ def _build_floating_station_search_html(
 
                 const status = doc.createElement("span");
                 status.className = "uft-result-status";
-                status.textContent = station.noDispatch ? "無需配置" : `2.0：${{station.bike || "—"}}｜2.0E：${{station.ebike || "—"}}`;
+                status.textContent = station.status || (station.noDispatch ? "無需配置" : `2.0：${{station.bike || "—"}}｜2.0E：${{station.ebike || "—"}}`);
                 if (station.noDispatch) status.style.color = "#6ee7b7";
                 button.appendChild(status);
 
@@ -4601,18 +4641,22 @@ def _build_floating_station_search_html(
                 const keyword = String(query || "").trim().toLocaleLowerCase("zh-TW");
                 const matchingStations = stations
                     .filter((station) => {{
-                        if (!dispatchMode && station.noDispatch && !keyword) return false;
-                        const haystack = `${{station.name}} ${{station.region}} ${{station.bike}} ${{station.ebike}} ${{station.noDispatch ? "無需配置" : ""}}`
+                        if (!dispatchMode && !fastMode && station.noDispatch && !keyword) return false;
+                        const haystack = `${{station.name}} ${{station.region}} ${{station.bike}} ${{station.ebike}} ${{station.status || ""}} ${{station.noDispatch ? "無需配置" : ""}}`
                             .toLocaleLowerCase("zh-TW");
                         return !keyword || haystack.includes(keyword);
                     }});
-                const matched = keyword && !dispatchMode ? matchingStations : matchingStations.slice(0, 12);
+                const matched = fastMode
+                    ? matchingStations.slice(0, 30)
+                    : (keyword && !dispatchMode ? matchingStations : matchingStations.slice(0, 12));
 
                 results.replaceChildren();
                 if (!matched.length) {{
                     const empty = doc.createElement("div");
                     empty.className = "uft-empty";
-                    empty.textContent = dispatchMode
+                    empty.textContent = fastMode
+                        ? (stations.length ? "查無符合的場站" : "目前沒有可搜尋的場站")
+                        : dispatchMode
                         ? (stations.length ? "智慧調度配置中查無符合的場站" : "目前沒有可搜尋的智慧調度場站")
                         : (keyword ? "目前範圍內查無符合的場站" : "目前沒有需要調度的場站，輸入關鍵字可查詢配置正常的場站");
                     results.appendChild(empty);
@@ -4757,10 +4801,11 @@ def render_floating_station_search(
     mobile_mode: bool,
     *,
     page_mode: str = "一般分析",
+    fast_entries: list | None = None,
 ) -> None:
     """建立共用場站搜尋與頁面工具；分析鍵只在一般分析頁顯示。"""
     station_columns = ["場站名稱", "行政區", "2.0 缺／多幾台", "2.0E 缺／多幾台"]
-    if result_df.empty:
+    if result_df is None or result_df.empty:
         search_df = pd.DataFrame(columns=station_columns)
     else:
         search_df = result_df.reindex(columns=station_columns).copy()
@@ -4768,6 +4813,7 @@ def render_floating_station_search(
         search_df,
         mobile_mode,
         page_mode=page_mode,
+        fast_entries=fast_entries,
     )
     st.iframe(component_html, height=1)
 
@@ -4779,6 +4825,10 @@ st.set_page_config(
 
 _UPDATE_CONTENT_MD = f"""
 #### {APP_VERSION} 更新內容
+
+**2026/12/30｜極速調度懸浮搜尋改極速專用**
+- 極速模式右側懸浮 🔎 改為極速專用搜尋：資料為全部場站（東大 9 站也搜得到，推薦排除不影響搜尋），打關鍵字即時篩選，每筆顯示站名＋目前／標準＋下／上車，點選後直接變成首選主卡、原首選回到備選列，搜尋面板自動關閉。更新、電池懸浮按鈕照常可用。
+- 「分析」懸浮鍵原本是捲到一般分析的分析結果區，極速頁沒有該區塊、按了沒有作用，改為極速模式不顯示；一般分析維持原樣。
 
 **2026/12/30｜極速調度推薦排除東大知本校區**
 - 東大歸外圍、偏知本，離市區有距離：極速模式首選＋備選自動推薦不再出現東大知本校區 9 站（正門、人文、師範、理工、第一學生宿舍、第二宿舍餐飲中心、學生活動中心、鏡心書院、圖書資訊館及行政服務大樓）。把東大站指定為重要站時仍可進推薦，站名搜尋也照樣查得到，其他模式不變。
@@ -13884,7 +13934,7 @@ with st.expander("即時資料狀態與配對明細", expanded=False):
 if page_mode == "極速調度":
     from fast_mode import render_fast_mode
 
-    render_fast_mode(
+    _fast_search_entries = render_fast_mode(
         base_df,
         configuration_type=selected_configuration_type,
         shift=selected_shift,
@@ -13893,6 +13943,16 @@ if page_mode == "極速調度":
         thresholds=battery_thresholds,
         station_locations=aggregate_meta.get("station_locations") or combined_station_locations,
         shared_location=shared_location,
+    )
+    # 右側懸浮工具列（搜尋／更新／電池）在極速頁也要自己渲染：
+    # 不渲染的話畫面上只剩切換前模式留下的舊工具列，搜尋資料是舊的、
+    # 點了也跳不到極速主卡。極速搜尋含全部場站，點選變首選主卡；
+    # 「分析」鍵在極速頁不顯示（見 _build_floating_station_search_html）。
+    render_floating_station_search(
+        None,
+        mobile_mode,
+        page_mode="極速調度",
+        fast_entries=_fast_search_entries,
     )
     st.stop()
 

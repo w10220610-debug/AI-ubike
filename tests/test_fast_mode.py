@@ -150,3 +150,61 @@ def test_nttu_zhiben_important_and_search_still_available():
     assert candidates[0]["station"] == "臺東大學鏡心書院"
     shown = [r for r in records if "鏡心" in r["station"]]
     assert [r["station"] for r in shown] == ["臺東大學鏡心書院"]
+
+
+def test_search_entries_cover_all_stations_including_nttu():
+    from fast_mode import build_search_entries
+
+    rows = [_row(name, 14, 2, 6, 2) for name in sorted(NTTU_ZHIBEN_STATIONS)]
+    rows.append(_row("市中心站", 1, 5, 0, 3))
+    rows.append(_row("符合站", 2, 2, 2, 2))
+    records = build_station_records(rows)
+    entries = build_search_entries(records, [0, 0, 1])
+    names = [e["name"] for e in entries]
+    # 全部場站都搜得到：東大 9 站、配置正常站都不被推薦邏輯擋掉。
+    assert NTTU_ZHIBEN_STATIONS <= set(names)
+    assert "符合站" in names and len(entries) == len(rows)
+    city = next(e for e in entries if e["name"] == "市中心站")
+    assert "目前 1／0" in city["status"] and "標準 5／3" in city["status"]
+    # 車上有 0 車 2 台、1 車 1 台：下 2／1、上 0／0
+    assert "⬇️下 2／1" in city["status"] and "⬆️上 0／0" in city["status"]
+
+
+def test_search_select_becomes_primary_even_outside_candidates():
+    from fast_mode import promote_selected
+
+    rows = [
+        _row("市中心大站", 12, 2, 2, 2),
+        _row("臺東大學鏡心書院", 8, 2, 3, 2),   # 東大：推薦排除
+        _row("符合站", 2, 2, 2, 2),              # 無可行量：不在候選
+        _row("已完成站", 10, 2, 2, 2),
+    ]
+    records = build_station_records(rows)
+    candidates = score_candidates(records, [], done_names=["已完成站"])
+    assert [c["station"] for c in candidates] == ["市中心大站"]
+    for picked in ("臺東大學鏡心書院", "符合站", "已完成站"):
+        ranked = promote_selected(records, candidates, picked, [])
+        # 搜尋點選直接變首選主卡，原首選回到備選列第一個、不消失。
+        assert ranked[0]["station"] == picked
+        assert ranked[1]["station"] == "市中心大站"
+        assert ranked[0]["report"]  # 主卡動作／簡寫有算出來
+    # 點到已在候選的站：比照備選互換；沒選／查無此站：照評分順序。
+    assert promote_selected(records, candidates, "市中心大站", [])[0]["station"] == "市中心大站"
+    assert promote_selected(records, candidates, None, []) == candidates
+    assert promote_selected(records, candidates, "不存在站", []) == candidates
+
+
+def test_fast_floating_search_and_analysis_button_wiring():
+    root = Path(__file__).resolve().parents[1]
+    app_source = (root / "app.py").read_text(encoding="utf-8")
+    fast_source = (root / "fast_mode.py").read_text(encoding="utf-8")
+    # 極速頁自己渲染懸浮工具列並傳全部場站搜尋資料，點選以 fast_station 回來。
+    assert 'page_mode="極速調度"' in app_source
+    assert "fast_entries=_fast_search_entries" in app_source
+    assert 'searchParams.set("fast_station", station.name)' in app_source
+    assert 'st.query_params.get("fast_station")' in fast_source
+    assert "build_search_entries" in fast_source
+    # 「分析」鍵只在一般分析顯示（跳分析結果區），極速／智慧調度不顯示。
+    assert 'if page_mode == "一般分析" else ""' in app_source
+    # 更新、電池懸浮按鈕保留在共用工具列，極速模式照常可用。
+    assert "uft-refresh" in app_source and "uft-battery" in app_source
