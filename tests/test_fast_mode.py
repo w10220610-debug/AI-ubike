@@ -82,3 +82,20 @@ def test_rotate_and_battery_format():
     assert format_battery_bikes(
         [{"pillar_no": "12", "battery_power": 22}]
     ) == "柱 12 · 22%"
+
+
+def test_finalize_only_top3_and_minimal_html():
+    from fast_mode import _station_html, finalize_candidates
+
+    rows = [_row(f"站{i}", 12, 2, 2, 2) for i in range(6)]
+    candidates = score_candidates(build_station_records(rows), [])
+    top = finalize_candidates(candidates, [])
+    assert len(top) == 3 and top[0]["report"]
+    battery = {"low_bikes": [{"pillar_no": "3", "battery_power": 50}],
+               "priority_bikes": []}
+    primary_html = _station_html(top[0], battery, threshold=89,
+                                 priority_threshold=40, primary=True)
+    assert "≤89%" in primary_html and "≤40%" in primary_html
+    alt_html = _station_html(top[1], battery, threshold=89,
+                             priority_threshold=40, primary=False)
+    assert "≤89%" not in alt_html and "≤40%" in alt_html

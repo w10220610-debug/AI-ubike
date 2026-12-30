@@ -1,7 +1,8 @@
-"""極速調度模式：一般分析／智慧調度／Muse 三合一的一頁工作台（概念版）。
+"""極速調度模式：介面全部簡化，只留重要資料（2026-12-30 阿北定版）。
 
-設計（2026-12-30 阿北定版）：
-- 畫面只留狀態列、下一站首選主卡、2 個備選站，其餘收合。
+設計：
+- 畫面只留狀態列、首選主卡、2 個備選站與必要輸入；說明／理由／摘要全拿掉。
+- 資料區用單一 HTML 區塊渲染，互動元件只留車上排序、完成／換備選、收合設定。
 - 推算用 base_df 真實即時數；有效車數＝在站＋綁車，0/1 分開不互抵，
   一車最多 16 台，車上排序車頭往車尾（0=一般車、1=電動車）。
 - 評分：最大調度量（可行量）為主，快滿／快沒車加權，重要站優先，
@@ -11,7 +12,7 @@
 """
 from __future__ import annotations
 
-import json
+import html
 import math
 import time
 
@@ -195,11 +196,16 @@ def score_candidates(records, truck_order, *, done_names=None, distances=None) -
         c["distance_km"] if c["distance_km"] is not None else 999.0,
         c["station"],
     ))
-    # 首選／備選的上車排序依下一候選站要下的車種決定車尾車種。
-    for index, candidate in enumerate(candidates):
+    return candidates
+
+
+def finalize_candidates(candidates, truck_order):
+    """只對要顯示的首選＋備選重算上車排序（依下一站要下的車種排車尾）。"""
+    top = list(candidates[:3])
+    for index, candidate in enumerate(top):
         next_record = candidates[index + 1] if index + 1 < len(candidates) else None
         candidate.update(build_action(candidate, truck_order, next_record=next_record))
-    return candidates
+    return top
 
 
 def rotate_candidates(candidates, offset: int) -> list[dict]:
@@ -224,6 +230,23 @@ def format_battery_bikes(bikes) -> str:
 
 
 # ---------------------------------------------------------------- 頁面
+_CSS = """
+<style>
+.fx{font-size:1rem;line-height:1.45}
+.fx-status{opacity:.75;font-size:.85rem;margin:.1rem 0 .5rem}
+.fx-card{border:2px solid rgba(120,200,255,.55);border-radius:14px;padding:.7rem .85rem;margin:.4rem 0}
+.fx-alt{border:1px solid rgba(150,150,150,.4);border-radius:12px;padding:.5rem .75rem;margin:.35rem 0;opacity:.92}
+.fx-name{font-size:1.45rem;font-weight:900}
+.fx-alt .fx-name{font-size:1.05rem}
+.fx-row{margin:.15rem 0}
+.fx-big{font-size:1.25rem;font-weight:800}
+.fx-report{display:block;font-size:1.3rem;font-weight:900;letter-spacing:.05em;
+  background:rgba(120,200,255,.14);border-radius:10px;padding:.45rem .7rem;margin:.45rem 0;user-select:all}
+.fx-red{color:#ff5252;font-weight:800}
+</style>
+"""
+
+
 def _battery_for_stations(st, candidates, *, threshold, priority_threshold, cache_key):
     """只查首選＋備選 3 站電池；session 快取 60 秒，避免每次重跑都打 API。"""
     cache = st.session_state.setdefault(cache_key, {})
@@ -250,20 +273,62 @@ def _battery_for_stations(st, candidates, *, threshold, priority_threshold, cach
     }
 
 
-def _battery_lines(st, result, *, threshold, priority_threshold, both_thresholds):
+def _battery_html(result, *, threshold, priority_threshold, both_thresholds) -> str:
     if not isinstance(result, dict) or result.get("error"):
-        st.caption("🔋 電池：查詢失敗／尚未取得（不影響上下車推算）")
-        return
+        return '<div class="fx-row">🔋 —</div>'
+    rows = []
     if both_thresholds:
         low = result.get("low_bikes") or []
-        st.markdown(
-            f"🔋 第一門檻 ≤{threshold}%：**{len(low)} 台**　{format_battery_bikes(low)}"
+        rows.append(
+            f'<div class="fx-row">🔋 ≤{threshold}%：<b>{len(low)} 台</b>　'
+            f'{html.escape(format_battery_bikes(low))}</div>'
         )
     priority = result.get("priority_bikes") or []
-    st.markdown(
-        f"🔋 第二門檻 ≤{priority_threshold}%（紅色警示）：**{len(priority)} 台**　"
-        f"{format_battery_bikes(priority)}"
+    rows.append(
+        f'<div class="fx-row">🔋 <span class="fx-red">≤{priority_threshold}%：'
+        f'{len(priority)} 台</span>　{html.escape(format_battery_bikes(priority))}</div>'
     )
+    return "".join(rows)
+
+
+def _station_html(candidate, battery_result, *, threshold, priority_threshold, primary) -> str:
+    esc = html.escape
+    empty = candidate["empty_docks"] if candidate["empty_docks"] is not None else "—"
+    distance = (
+        f'｜{candidate["distance_km"]:.1f} km' if candidate.get("distance_km") is not None else ""
+    )
+    rows = [
+        f'<div class="fx-name">{"➡️ " if primary else ""}{esc(candidate["station"])}</div>',
+        f'<div class="fx-row">目前 <b>{candidate["cur_20"]}／{candidate["cur_20e"]}</b>'
+        f'｜標準 {candidate["std_20"]}／{candidate["std_20e"]}｜空柱 {empty}{distance}</div>',
+    ]
+    if candidate["tied_20"] or candidate["tied_20e"]:
+        rows.append(
+            f'<div class="fx-row">🔓 解綁車：0 車 {candidate["tied_20"]}｜1 車 {candidate["tied_20e"]}</div>'
+        )
+    rows.append(
+        f'<div class="fx-row fx-big">⬇️ 下 {candidate["unload_20"]}／{candidate["unload_20e"]}'
+        f'　⬆️ 上 {candidate["load_20"]}／{candidate["load_20e"]}</div>'
+    )
+    if primary:
+        if candidate["load_order"]:
+            rows.append(
+                '<div class="fx-row">🔢 上車排序：<b>'
+                + " ".join(str(item) for item in candidate["load_order"]) + "</b></div>"
+            )
+        if candidate["temp_move_max"]:
+            rows.append(f'<div class="fx-row">車尾暫移最多 {candidate["temp_move_max"]} 台</div>')
+    rows.append(_battery_html(
+        battery_result, threshold=threshold,
+        priority_threshold=priority_threshold, both_thresholds=primary,
+    ))
+    if primary:
+        rows.append(
+            f'<div class="fx-row">✅ 站上 {candidate["station_after_20"]}／'
+            f'{candidate["station_after_20e"]}｜車上 {candidate["truck_count_after"]} 台</div>'
+            f'<code class="fx-report">{esc(candidate["report"])}</code>'
+        )
+    return f'<div class="{"fx-card" if primary else "fx-alt"}">' + "".join(rows) + "</div>"
 
 
 def render_fast_mode(
@@ -289,26 +354,11 @@ def render_fast_mode(
     st.session_state.setdefault(done_key, [])
     st.session_state.setdefault(offset_key, 0)
 
-    live_meta = live_meta if isinstance(live_meta, dict) else {}
-    fetched_at = str(live_meta.get("fetched_at") or "尚未同步")
-    source_time = str(live_meta.get("latest_source_time") or "").strip()
-
-    st.markdown("### ⚡ 極速調度（概念版）")
-    with st.container(border=True):
-        st.caption(
-            f"配置 {configuration_type}｜班別 {shift}｜場站 {len(base_df)} 站｜"
-            f"即時資料 {fetched_at}" + (f"｜官方時間 {source_time}" if source_time else "")
-        )
-        truck_text = st.text_input(
-            "車上排序（車頭往車尾，0=一般車 1=電動車，空車留空）",
-            key=truck_key,
-        )
-        truck_order = parse_truck_order(truck_text)
-        tail = truck_order[-1] if truck_order else "—"
-        st.caption(
-            f"🚚 車上 {len(truck_order)} 台"
-            f"（0 車 {truck_order.count(0)}｜1 車 {truck_order.count(1)}）｜車尾 {tail}"
-        )
+    truck_text = st.text_input(
+        "🚚 車上排序（車頭→車尾，0=一般 1=電動）",
+        key=truck_key, placeholder="空車留空",
+    )
+    truck_order = parse_truck_order(truck_text)
 
     tied, tied_errors = parse_tied_input(st.session_state.get(tied_key, ""))
     important = parse_station_list(st.session_state.get(important_key, ""))
@@ -330,22 +380,40 @@ def render_fast_mode(
         except (KeyError, TypeError, ValueError):
             distances = {}
 
-    started = time.perf_counter()
     candidates = score_candidates(
         records, truck_order,
         done_names=st.session_state[done_key], distances=distances,
     )
-    elapsed_ms = (time.perf_counter() - started) * 1000
     ranked = rotate_candidates(candidates, int(st.session_state[offset_key] or 0))
-    top = ranked[:3]
+    top = finalize_candidates(ranked, truck_order)
     battery = _battery_for_stations(
         st, top, threshold=threshold, priority_threshold=priority_threshold,
         cache_key=f"fast_battery_cache::{context}",
     ) if top else {}
 
+    live_meta = live_meta if isinstance(live_meta, dict) else {}
+    fetched_at = str(live_meta.get("fetched_at") or "尚未同步")
+    tail = truck_order[-1] if truck_order else "—"
+    status = (
+        f'<div class="fx-status">{html.escape(configuration_type)}｜{html.escape(shift)}'
+        f'｜{html.escape(fetched_at)}｜🚚 {len(truck_order)} 台'
+        f'（0 車 {truck_order.count(0)}｜1 車 {truck_order.count(1)}）車尾 {tail}</div>'
+    )
     if not top:
-        st.success("目前沒有需要調度的場站（或本班已完成清單已涵蓋全部候選站）。")
+        body = '<div class="fx-card"><div class="fx-name">✅ 無需調度</div></div>'
     else:
+        body = "".join(
+            _station_html(
+                candidate, battery.get(candidate["station"]),
+                threshold=threshold, priority_threshold=priority_threshold,
+                primary=index == 0,
+            )
+            for index, candidate in enumerate(top)
+        )
+    # 狀態列＋首選＋備選一次 HTML 渲染，不逐列建元件。
+    st.markdown(_CSS + f'<div class="fx">{status}{body}</div>', unsafe_allow_html=True)
+
+    if top:
         primary = top[0]
 
         def _complete(candidate=primary):
@@ -361,104 +429,29 @@ def render_fast_mode(
         def _swap():
             st.session_state[offset_key] = int(st.session_state.get(offset_key) or 0) + 1
 
-        with st.container(border=True):
-            st.markdown(f"#### ➡️ 下一站首選：{primary['station']}")
-            st.caption(
-                f"目前 {primary['cur_20']}／{primary['cur_20e']}｜"
-                f"標準 {primary['std_20']}／{primary['std_20e']}｜"
-                f"空柱 {primary['empty_docks'] if primary['empty_docks'] is not None else '—'}"
-                + (f"｜距離 {primary['distance_km']:.1f} km" if primary.get("distance_km") is not None else "")
-            )
-            st.caption(f"選站理由：{primary['reason']}｜本次推算 {elapsed_ms:.1f} ms")
-            if primary["tied_20"] or primary["tied_20e"]:
-                st.markdown(
-                    f"🔓 解綁車：0 車 {primary['tied_20']} 台｜1 車 {primary['tied_20e']} 台"
-                )
-            st.markdown(
-                f"⬇️ 下車：0 車 {primary['unload_20']} 台｜1 車 {primary['unload_20e']} 台　"
-                f"⬆️ 上車：0 車 {primary['load_20']} 台｜1 車 {primary['load_20e']} 台"
-            )
-            if primary["load_order"]:
-                st.markdown(
-                    "🔢 上車排序：" + " ".join(str(item) for item in primary["load_order"])
-                )
-            if primary["temp_move_max"]:
-                st.caption(f"車尾暫移最多 {primary['temp_move_max']} 台取車（手動調整永遠允許）")
-            _battery_lines(
-                st, battery.get(primary["station"]),
-                threshold=threshold, priority_threshold=priority_threshold,
-                both_thresholds=True,
-            )
-            st.markdown(
-                f"✅ 結果：站上 {primary['station_after_20']}／{primary['station_after_20e']}｜"
-                f"車上 {primary['truck_count_after']} 台"
-            )
-            st.code(primary["report"], language="text")
-            done_col, swap_col = st.columns(2)
-            done_col.button("完成本站", key=f"fast_done_btn::{context}",
-                            on_click=_complete, use_container_width=True)
-            swap_col.button("換備選站", key=f"fast_swap_btn::{context}",
-                            on_click=_swap, use_container_width=True)
+        done_col, swap_col = st.columns(2)
+        done_col.button("✅ 完成本站", key=f"fast_done_btn::{context}",
+                        on_click=_complete, use_container_width=True, type="primary")
+        swap_col.button("換備選站", key=f"fast_swap_btn::{context}",
+                        on_click=_swap, use_container_width=True)
 
-        if len(top) > 1:
-            st.markdown("#### 備選站（只顯示第二門檻）")
-            for candidate in top[1:]:
-                with st.container(border=True):
-                    st.markdown(f"**{candidate['station']}**")
-                    st.caption(
-                        f"目前 {candidate['cur_20']}／{candidate['cur_20e']}｜"
-                        f"標準 {candidate['std_20']}／{candidate['std_20e']}｜{candidate['reason']}"
-                    )
-                    st.caption(
-                        f"下 0 車 {candidate['unload_20']}｜1 車 {candidate['unload_20e']}　"
-                        f"上 0 車 {candidate['load_20']}｜1 車 {candidate['load_20e']}"
-                    )
-                    _battery_lines(
-                        st, battery.get(candidate["station"]),
-                        threshold=threshold, priority_threshold=priority_threshold,
-                        both_thresholds=False,
-                    )
-
-    with st.expander("全部場站差量（前 10 站）／站名搜尋", expanded=False):
-        keyword = st.text_input("站名關鍵字", key=f"fast_filter::{context}")
-        shown = [r for r in records if keyword.strip() in r["station"]] if keyword.strip() else candidates[:10]
-        for record in shown:
-            st.caption(
-                f"{record['station']}｜目前 {record['cur_20']}／{record['cur_20e']}｜"
-                f"標準 {record['std_20']}／{record['std_20e']}｜"
-                f"差量 {record['diff_20']}／{record['diff_20e']}"
-            )
-    with st.expander("綁車／重要站輸入", expanded=False):
-        st.text_area("綁車（每行：站名 綁車0車 綁車1車）", key=tied_key, height=90)
-        st.text_area("重要場站（每行一站）", key=important_key, height=70)
+    with st.expander("設定／搜尋", expanded=False):
+        st.text_area("綁車（每行：站名 綁車0車 綁車1車）", key=tied_key, height=80)
+        st.text_area("重要場站（每行一站）", key=important_key, height=60)
         if tied_errors:
-            st.warning(f"綁車輸入格式有誤，未採用：{'、'.join(tied_errors)}")
-    with st.expander("本班已完成／結構化摘要", expanded=False):
-        done_names = list(st.session_state.get(done_key) or [])
-        st.caption("已完成：" + ("、".join(done_names) if done_names else "尚無"))
+            st.caption(f"綁車格式有誤未採用：{'、'.join(tied_errors)}")
+        keyword = st.text_input("站名搜尋", key=f"fast_filter::{context}")
+        if keyword.strip():
+            shown = [r for r in records if keyword.strip() in r["station"]][:10]
+            st.markdown("<br>".join(
+                f'{html.escape(r["station"])}｜目前 {r["cur_20"]}／{r["cur_20e"]}'
+                f'｜標準 {r["std_20"]}／{r["std_20e"]}'
+                f'｜差量 {r["diff_20"]}／{r["diff_20e"]}'
+                for r in shown
+            ) or "查無場站", unsafe_allow_html=True)
 
         def _reset_done():
             st.session_state[done_key] = []
             st.session_state[offset_key] = 0
 
-        st.button("重置已完成清單", key=f"fast_reset_done::{context}", on_click=_reset_done)
-        summary = {
-            "mode": "fast",
-            "configuration": configuration_type,
-            "shift": shift,
-            "live_fetched_at": fetched_at,
-            "compute_ms": round(elapsed_ms, 2),
-            "truck_order": truck_order,
-            "thresholds": {"first": threshold, "second": priority_threshold},
-            "candidates": [
-                {
-                    "station": c["station"], "score": c["score"], "reason": c["reason"],
-                    "unload": [c["unload_20"], c["unload_20e"]],
-                    "load": [c["load_20"], c["load_20e"]],
-                    "load_order": c["load_order"], "report": c["report"],
-                }
-                for c in top
-            ],
-            "done": done_names,
-        }
-        st.code(json.dumps(summary, ensure_ascii=False), language="json")
+        st.button("重置已完成", key=f"fast_reset_done::{context}", on_click=_reset_done)

@@ -4767,6 +4767,10 @@ st.set_page_config(
 _UPDATE_CONTENT_MD = f"""
 #### {APP_VERSION} 更新內容
 
+**2026/12/30｜極速調度介面全簡化**
+- 極速模式只留重要資料：狀態列（配置／資料時間／車上總數與排序）、首選主卡（目前／標準、空柱、解綁車、下／上車、上車排序、結果、回報簡寫、電池雙門檻）、2 個備選站（只顯示第二門檻）、完成本站／換備選按鈕；說明、選站理由、推算耗時、已完成清單、結構化摘要全部拿掉，綁車／重要站／站名搜尋收進「設定／搜尋」。
+- 全新極簡樣式：資料區改單一 HTML 區塊渲染，互動元件只留車上排序與兩顆按鈕；極速模式不再渲染門檻面板、狀態條與綁車需求面板（門檻沿用其他模式設定值），同步成功訊息不顯示，推算只對首選＋備選 3 站重算上車排序，開頁與每站完成後更快出下一站。舊三個模式保留不變。
+
 **2026/12/30｜新增極速調度模式（概念版）**
 - 工作模式新增「極速調度」：結合一般分析、智慧調度、Muse 一頁工作台，狀態列＋下一站首選主卡＋2 個備選站，其餘收合；網址帶 ?mode=fast 直接進入，舊三個模式保留不變。
 - 首選主卡顯示目前／標準、選站理由、解綁車、下／上車、逐台上車排序、做完結果與工作回報簡寫；完成本站自動更新車上排序並立刻推算下一站，換備選站可輪替候選。推算以最大調度量為主，快滿／快沒車加權，重要站優先，市中心 D1 略優先。
@@ -13649,21 +13653,26 @@ if combined_station_locations:
     aggregate_meta["station_locations"] = merged_locations
 
 previous_live_meta = status_cache.get("metadata", {}).get(current_context_key, {})
-battery_thresholds = render_low_battery_threshold_controls(
-    active_base["token"],
-    page_mode=page_mode,
-)
-render_context_strip(
-    route=f"{selected_configuration_type}｜D1／D2／D3",
-    shift=selected_shift,
-    station_count=len(base_df),
-    page_mode=page_mode,
-    live_meta=previous_live_meta,
-)
-render_binding_vehicle_requirements(base_df, selected_shift=selected_shift)
+if page_mode == "極速調度":
+    # 極速模式介面全簡化：不渲染門檻面板／狀態條／綁車需求面板，
+    # 門檻直接讀既有設定值（在其他模式調整），狀態列由極速頁自己顯示。
+    battery_thresholds = get_low_battery_thresholds(active_base["token"])
+else:
+    battery_thresholds = render_low_battery_threshold_controls(
+        active_base["token"],
+        page_mode=page_mode,
+    )
+    render_context_strip(
+        route=f"{selected_configuration_type}｜D1／D2／D3",
+        shift=selected_shift,
+        station_count=len(base_df),
+        page_mode=page_mode,
+        live_meta=previous_live_meta,
+    )
+    render_binding_vehicle_requirements(base_df, selected_shift=selected_shift)
 
 with st.expander("即時資料狀態與配對明細", expanded=False):
-    if isinstance(previous_live_meta, dict) and previous_live_meta.get("fetched_at"):
+    if page_mode != "極速調度" and isinstance(previous_live_meta, dict) and previous_live_meta.get("fetched_at"):
         previous_source_time = str(previous_live_meta.get("latest_source_time") or "").strip()
         source_time_text = f"｜官方資料時間 {previous_source_time}" if previous_source_time else ""
         st.caption(
@@ -13671,10 +13680,11 @@ with st.expander("即時資料狀態與配對明細", expanded=False):
             f"{source_time_text}｜{safe_nonnegative_int(previous_live_meta.get('matched_count'))} 站"
         )
 
-    st.caption(
-        "即時數據預設每 1 分鐘自動更新一次；右側懸浮「更新」按鈕可隨時手動更新。"
-        "目的地一旦同意前往會保持鎖定，不會因即時數據變動自行換站。"
-    )
+    if page_mode != "極速調度":
+        st.caption(
+            "即時數據預設每 1 分鐘自動更新一次；右側懸浮「更新」按鈕可隨時手動更新。"
+            "目的地一旦同意前往會保持鎖定，不會因即時數據變動自行換站。"
+        )
 
     _V29_SERVER_LIVE_STATIONS = [
         {
@@ -13806,17 +13816,18 @@ with st.expander("即時資料狀態與配對明細", expanded=False):
                             f"｜共 {request_count} 次請求（批次 {batch_round_count} 輪、"
                             f"單站補查 {single_round_count} 輪）｜耗時 {elapsed_seconds:.1f} 秒"
                         )
-                        st.success(
+                        _sync_msg = st.success if page_mode != "極速調度" else (lambda *a, **k: None)
+                        _sync_msg(
                             f"✅ 高速同步完成：已寫入 {live_summary['matched_count']}／"
                             f"{live_summary['total_count']} 個 Excel 場站{fetch_text}{request_text}｜系統取得時間："
                             f"{live_payload['fetched_at']}{official_time_text}"
                         )
-                        if missing_count:
+                        if missing_count and page_mode != "極速調度":
                             st.warning(
                                 f"官網本次仍有 {missing_count} 個站號未回傳即時資料；系統已完成多輪批次與"
                                 "單站補查，未取得者會保留原本數字，不會用 0 覆蓋。"
                             )
-                        elif failed_request_count:
+                        elif failed_request_count and page_mode != "極速調度":
                             st.info(
                                 f"所有場站皆已取得；過程中有 {failed_request_count} 次暫時失敗，"
                                 "已由自動重試或後續補查補齊。"
